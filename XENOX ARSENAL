@@ -1391,6 +1391,9 @@ local function spoofBlockedSource(source)
 	if source:find("SleighDefenseAnimator", 1, true) then
 		return true
 	end
+	if source:find("Viewmodels", 1, true) or source:find("Viewmodel", 1, true) then
+		return true
+	end
 	if source:find("Client.Game.Character", 1, true) then
 		return true
 	end
@@ -1473,6 +1476,17 @@ local function rageOrbitRoot()
 	return character and character:FindFirstChild("HumanoidRootPart")
 end
 
+local GuiService = game:GetService("GuiService")
+
+-- True while the mouse is over any menu or HUD. Auto clicks must not land there.
+local function pointerOverGui()
+	local ok, objects = pcall(function()
+		local mouse = UserInputService:GetMouseLocation()
+		return GuiService:GetGuiObjectsAtPosition(mouse.X, mouse.Y)
+	end)
+	return ok and type(objects) == "table" and #objects > 0
+end
+
 local function stopRageOrbit()
 	rageOrbitActive = false
 	rageOrbitTarget = nil
@@ -1485,6 +1499,11 @@ local function stopRageOrbit()
 	rageOrbitRealCF = nil
 	rageOrbitSpoofCF = nil
 	rageOrbitAngle = 0
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid.AutoRotate = true
+	end
 end
 
 local function restoreRageOrbitReal()
@@ -1535,6 +1554,7 @@ local function rageOrbitHeartbeatStep(dt)
 		return
 	end
 	rageOrbitRealCF = root.CFrame
+	humanoid.AutoRotate = false
 	rageOrbitAngle = (rageOrbitAngle + dt * RAGE_ORBIT_SPEED) % (math.pi * 2)
 	local center = targetRoot.Position
 	local offset = Vector3.new(
@@ -1542,9 +1562,12 @@ local function rageOrbitHeartbeatStep(dt)
 		RAGE_ORBIT_HEIGHT,
 		math.sin(rageOrbitAngle) * RAGE_ORBIT_RADIUS
 	)
-	rageOrbitSpoofCF = CFrame.lookAt(center + offset, center)
+	-- Keep your real facing. Spinning the body spins the game camera.
+	local realRotation = rageOrbitRealCF - rageOrbitRealCF.Position
+	rageOrbitSpoofCF = CFrame.new(center + offset) * realRotation
 	pcall(function()
 		root.CFrame = rageOrbitSpoofCF
+		root.AssemblyAngularVelocity = Vector3.zero
 	end)
 end
 
@@ -1600,12 +1623,14 @@ local function step()
 		local now = os.clock()
 		if now >= rageNextClick then
 			rageNextClick = now + 1 / rate
-			pcall(mouse1press)
-			task.delay(0.025, function()
-				if not tornDown then
-					pcall(mouse1release)
-				end
-			end)
+			if not pointerOverGui() then
+				pcall(mouse1press)
+				task.delay(0.025, function()
+					if not tornDown then
+						pcall(mouse1release)
+					end
+				end)
+			end
 		end
 	else
 		rageNextClick = 0
@@ -3398,7 +3423,7 @@ xenoxApi = {
 
 if type(getgenv) == "function" then
 	pcall(function()
-		getgenv().XENOX = xdoes enoxApi
+		getgenv().XENOX = xenoxApi
 	end)
 end
 
