@@ -1,1 +1,3418 @@
+--[[
+    XENOX Aimbot + ESP
+    Built on XELIB (XENOX-V2 LibraryV2).
 
+    RightControl  - hide / show the menu
+    Aim Key       - hold to aim (see Aim Mode for Toggle / Always)
+    Esp tab       - boxes, names, health bars, tracers, chams, weapons
+    Info tab      - weapon info panel, match HUD, remote viewer
+    Hotkeys tab   - quick keys for reload, weapon slots, ESP and aim toggles
+    Settings tab  - accent colour, profiles (save / load / delete / reset)
+
+    Every option is auto saved to XENOX/config.json and loaded again the
+    next time you run the script. A save happens about 0.6s after you change
+    something, and once more when the script unloads.
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local Stats = game:GetService("Stats")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- Library -----------------------------------------------------------------
+
+local LIB_URL = "https://raw.githubusercontent.com/aaaaaaaaaaaaaaaaaaaaer/XENOX-V2/refs/heads/main/LibraryV2.lua"
+local loaded, Library = pcall(function()
+	return loadstring(game:HttpGet(LIB_URL))()
+end)
+assert(loaded and type(Library) == "table", "[XENOX] library load failed: " .. tostring(Library))
+
+local DEFAULT_ACCENT = Color3.fromRGB(124, 96, 255)
+
+-- State -------------------------------------------------------------------
+
+local Config = {
+	Enabled = false,
+	Mode = "Hold", -- Hold | Toggle | Always
+	AimKey = Enum.KeyCode.E,
+	FOV = 150,
+	Range = 500,
+	Smooth = 3,
+	Part = "Head",
+	TeamCheck = false,
+	WallCheck = true,
+	ShowFOV = true,
+	FovStyle = "Ring",
+	Priority = "Crosshair",
+	Prediction = 0,
+	Humanize = 0,
+	SilentAim = false,
+	SilentFOV = 150,
+	Ragebot = false,
+	RageFireRate = 12,
+	Triggerbot = false,
+	TriggerRadius = 10,
+	HitboxExpander = false,
+	HitboxSize = 2,
+	HitboxPart = "Game Hitbox",
+	HitboxHidden = true,
+	InfiniteAmmo = false,
+	AmmoAmount = 999,
+	FastShoot = false,
+	ShootSpeed = 3,
+	FastSwing = false,
+	SwingSpeed = 3,
+	UnlockCosmetics = false,
+	Cosmetics = {
+		Skin = "",
+		Melee = "",
+		Announcer = "",
+		KillEffect = "",
+		Card = "",
+		Theme = "",
+		WeaponSkins = "",
+	},
+	Esp = {
+		Enabled = true,
+		Box = true,
+		Names = true,
+		Health = true,
+		Tracers = false,
+		ThroughWalls = true,
+		TeamCheck = false,
+		MaxDist = 2500,
+		Color = DEFAULT_ACCENT,
+		Chams = true,
+		Weapons = true,
+		Skeleton = false,
+		Offscreen = false,
+		Teams = true,
+		EnemyCount = true,
+	},
+	Info = {
+		WeaponInfo = true,
+		MatchHud = true,
+		RemoteViewer = false,
+		RemoteLines = 10,
+		ServerBar = true,
+		PlayerList = false,
+		PlayerListSize = 6,
+		OverlayScale = 100,
+		OverlayOffsetX = 0,
+		OverlayOffsetY = 0,
+	},
+	Hotkeys = {
+		Reload = Enum.KeyCode.R,
+		Slot1 = Enum.KeyCode.One,
+		Slot2 = Enum.KeyCode.Two,
+		Slot3 = Enum.KeyCode.Three,
+		ToggleAim = Enum.KeyCode.F2,
+		ToggleESP = Enum.KeyCode.F1,
+	},
+}
+
+local PART_ALIASES = {
+	Head = { "Head" },
+	["Upper Torso"] = { "UpperTorso", "Torso" },
+	["Humanoid Root Part"] = { "HumanoidRootPart" },
+}
+
+local keyHeld = false
+local toggledOn = false
+local firing = false
+local statusText = ""
+local tornDown = false
+
+local connections = {}
+local statusLabel = nil
+local fovCircle = nil
+local fovDot = nil
+local teardown = nil
+local espCache = {}
+local aimToggleHandle = nil
+local espToggleHandle = nil
+local currentAccent = DEFAULT_ACCENT
+local Window = nil
+
+local remoteHookOk = false
+local remoteLog = {}
+local oldNamecallRef = nil
+local oldIndexRef = nil
+local silentIndexOk = false
+local silentCamera = nil
+local silentCFrame = nil
+local silentFrame = -1
+local silentFrameId = 0
+local ragePos = nil
+local rageNextClick = 0
+
+-- Ragebot movement: orbit the target while the Ragebot shoots.
+local RAGE_ORBIT_RENDER_NAME = "XENOX_RageOrbit"
+local RAGE_ORBIT_RADIUS = 10
+local RAGE_ORBIT_HEIGHT = 0.5
+local RAGE_ORBIT_SPEED = 2.5
+local rageOrbitActive = false
+local rageOrbitTarget = nil
+local rageOrbitAngle = 0
+local rageOrbitRealCF = nil
+local rageOrbitSpoofCF = nil
+local xArsenalState = nil
+local xArsenalStateCheck = 0
+local ammoHudOverridden = false
+local hitboxSaved = {}
+local hitboxActive = false
+local xenoxApi = nil
+local scriptStarted = os.clock()
+local sessionStart = os.time()
+local aimRng = Random.new()
+
+local TEAM_NAMES = {
+	TRC = "Red",
+	TBC = "Blue",
+	TYC = "Yellow",
+	TGC = "Green",
+	TOC = "Orange",
+	TPC = "Purple",
+}
+
+local function connect(signal, callback)
+	local connection = signal:Connect(callback)
+	table.insert(connections, connection)
+	return connection
+end
+
+-- Autosave ----------------------------------------------------------------
+--
+-- Each option registers three things:
+--   get   - reads the value from the library control
+--   setUI - puts a saved value back into the library control (silent)
+--   apply - puts a saved value into Config without side effects
+--
+-- The file is written with a short delay, so dragging a slider does not
+-- write the file on every step.
+
+local CONFIG_FOLDER = "XENOX"
+local CONFIG_FILE = CONFIG_FOLDER .. "/config.json"
+local PROFILES_FILE = CONFIG_FOLDER .. "/profiles.json"
+
+local fsOk = type(writefile) == "function"
+	and type(readfile) == "function"
+	and type(isfile) == "function"
+
+local registry = {}
+local storedValues = {}
+local loadingSaved = true
+local saveQueued = false
+
+local function encodeValue(value)
+	if typeof(value) == "Color3" then
+		return { __type = "color", r = value.R, g = value.G, b = value.B }
+	elseif typeof(value) == "EnumItem" then
+		return { __type = "enum", name = value.Name }
+	end
+	return value
+end
+
+local function decodeValue(value)
+	if type(value) == "table" then
+		if value.__type == "color" then
+			return Color3.new(
+				tonumber(value.r) or 1,
+				tonumber(value.g) or 1,
+				tonumber(value.b) or 1
+			)
+		elseif value.r ~= nil and value.g ~= nil and value.b ~= nil and value.__type == nil then
+			return Color3.new(
+				tonumber(value.r) or 1,
+				tonumber(value.g) or 1,
+				tonumber(value.b) or 1
+			)
+		elseif value.__type == "enum" then
+			local ok, item = pcall(function()
+				return Enum.KeyCode[tostring(value.name)]
+			end)
+			return ok and item or nil
+		end
+	end
+	return value
+end
+
+local function ensureFolder()
+	if type(makefolder) == "function" and type(isfolder) == "function" then
+		pcall(function()
+			if not isfolder(CONFIG_FOLDER) then
+				makefolder(CONFIG_FOLDER)
+			end
+		end)
+	end
+end
+
+local function readJsonFile(path)
+	if not fsOk then
+		return {}
+	end
+	ensureFolder()
+
+	local okFile, raw = pcall(function()
+		if isfile(path) then
+			return readfile(path)
+		end
+		return nil
+	end)
+	if not okFile or type(raw) ~= "string" or raw == "" then
+		return {}
+	end
+
+	local okJson, data = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okJson or type(data) ~= "table" then
+		return {}
+	end
+	return data
+end
+
+local function writeJsonFile(path, data)
+	if not fsOk then
+		return false
+	end
+	ensureFolder()
+
+	local okJson, encoded = pcall(function()
+		return HttpService:JSONEncode(data)
+	end)
+	if not okJson or type(encoded) ~= "string" then
+		return false
+	end
+	return (pcall(writefile, path, encoded))
+end
+
+local function readStored()
+	return readJsonFile(CONFIG_FILE)
+end
+
+local function writeStored()
+	local data = {}
+	for key, entry in pairs(registry) do
+		local ok, value = pcall(entry.get)
+		if ok and value ~= nil then
+			data[key] = encodeValue(value)
+		end
+	end
+	return writeJsonFile(CONFIG_FILE, data)
+end
+
+local function scheduleSave()
+	if loadingSaved or tornDown then
+		return
+	end
+	if saveQueued then
+		return
+	end
+	saveQueued = true
+	task.delay(0.6, function()
+		saveQueued = false
+		if tornDown then
+			return
+		end
+		writeStored()
+	end)
+end
+
+-- Profiles ----------------------------------------------------------------
+
+local selectedProfileName = "main"
+local profileDropdown = nil
+local profileName = "main"
+local profileCode = ""
+local profileCodeInput = nil
+
+local function listProfiles()
+	local names = {}
+	for name in pairs(readJsonFile(PROFILES_FILE)) do
+		if type(name) == "string" and name ~= "" then
+			table.insert(names, name)
+		end
+	end
+	table.sort(names)
+	return names
+end
+
+local function refreshProfileList(prefer)
+	local names = listProfiles()
+	if #names == 0 then
+		names = { "main" }
+	end
+	if prefer and table.find(names, prefer) then
+		selectedProfileName = prefer
+	elseif not table.find(names, selectedProfileName) then
+		selectedProfileName = names[1]
+	end
+	if profileDropdown then
+		profileDropdown.SetOptions(names, true)
+		profileDropdown.Set(selectedProfileName, true)
+	end
+end
+
+local function snapshotCurrent()
+	local data = {}
+	for key, entry in pairs(registry) do
+		local ok, value = pcall(entry.get)
+		if ok and value ~= nil then
+			data[key] = encodeValue(value)
+		end
+	end
+	return data
+end
+
+local function applySnapshot(snapshot)
+	for key, entry in pairs(registry) do
+		local raw = nil
+		if type(snapshot) == "table" then
+			raw = snapshot[key]
+		end
+		local value = nil
+		if raw ~= nil then
+			value = decodeValue(raw)
+		else
+			value = entry.resetValue
+		end
+		if value ~= nil then
+			pcall(entry.setUI, value)
+			pcall(entry.apply, value)
+		end
+	end
+end
+
+local function notify(title, message, duration)
+	if Window then
+		pcall(function()
+			Window:Notify(title, message, duration or 2.5)
+		end)
+	end
+end
+
+local function cleanProfileName(name)
+	name = tostring(name or "")
+	name = name:gsub("^%s+", ""):gsub("%s+$", "")
+	name = name:gsub("[^%w_%- ]", "")
+	if #name > 24 then
+		name = name:sub(1, 24)
+	end
+	return name
+end
+
+local function saveProfile(name)
+	if not fsOk then
+		notify("Profiles", "This executor cannot save profiles", 3)
+		return false
+	end
+	name = cleanProfileName(name)
+	if name == "" then
+		notify("Profiles", "Type a profile name first", 2.5)
+		return false
+	end
+	local profiles = readJsonFile(PROFILES_FILE)
+	profiles[name] = snapshotCurrent()
+	if writeJsonFile(PROFILES_FILE, profiles) then
+		selectedProfileName = name
+		refreshProfileList(name)
+		notify("Profiles", "Saved profile: " .. name, 2.5)
+		return true
+	end
+	notify("Profiles", "Could not write profiles file", 3)
+	return false
+end
+
+local function loadProfile(name)
+	name = cleanProfileName(name)
+	local profiles = readJsonFile(PROFILES_FILE)
+	local snapshot = profiles[name]
+	if type(snapshot) ~= "table" then
+		notify("Profiles", "No profile named: " .. name, 2.5)
+		return false
+	end
+	applySnapshot(snapshot)
+	selectedProfileName = name
+	writeStored()
+	notify("Profiles", "Loaded profile: " .. name, 2.5)
+	return true
+end
+
+local function deleteProfile(name)
+	name = cleanProfileName(name)
+	local profiles = readJsonFile(PROFILES_FILE)
+	if profiles[name] == nil then
+		notify("Profiles", "No profile named: " .. name, 2.5)
+		return false
+	end
+	profiles[name] = nil
+	writeJsonFile(PROFILES_FILE, profiles)
+	refreshProfileList()
+	notify("Profiles", "Deleted profile: " .. name, 2.5)
+	return true
+end
+
+local function resetSettings()
+	for _, entry in pairs(registry) do
+		if entry.resetValue ~= nil then
+			pcall(entry.setUI, entry.resetValue)
+			pcall(entry.apply, entry.resetValue)
+		end
+	end
+	writeStored()
+	notify("Settings", "Reset to default settings", 2.5)
+end
+
+local function exportProfileCode()
+	local okJson, encoded = pcall(function()
+		return HttpService:JSONEncode(snapshotCurrent())
+	end)
+	if not okJson or type(encoded) ~= "string" then
+		notify("Profiles", "Could not build the profile code", 2.5)
+		return false
+	end
+	if profileCodeInput then
+		pcall(function()
+			profileCodeInput.Set(encoded)
+		end)
+	end
+	profileCode = encoded
+	local copied = false
+	if type(setclipboard) == "function" then
+		copied = pcall(setclipboard, encoded)
+	end
+	if copied then
+		notify("Profiles", "Profile code copied to the clipboard", 2.5)
+	else
+		notify("Profiles", "Profile code placed in the Profile Code box", 2.5)
+	end
+	return true
+end
+
+local function importProfileCode(text)
+	text = tostring(text or "")
+	text = text:gsub("^%s+", ""):gsub("%s+$", "")
+	if text == "" then
+		notify("Profiles", "Paste a profile code first", 2.5)
+		return false
+	end
+	local okJson, snapshot = pcall(function()
+		return HttpService:JSONDecode(text)
+	end)
+	if not okJson or type(snapshot) ~= "table" then
+		notify("Profiles", "That code is not valid", 2.5)
+		return false
+	end
+	local known = 0
+	for key in pairs(registry) do
+		if snapshot[key] ~= nil then
+			known = known + 1
+		end
+	end
+	if known == 0 then
+		notify("Profiles", "No XENOX settings found in that code", 2.5)
+		return false
+	end
+	applySnapshot(snapshot)
+	writeStored()
+	notify("Profiles", "Settings imported", 2.5)
+	return true
+end
+
+-- Call this once, after the window exists: it restores every saved option.
+local function loadStored()
+	loadingSaved = true
+	for key, entry in pairs(registry) do
+		local raw = storedValues[key]
+		if raw ~= nil then
+			local value = decodeValue(raw)
+			if value ~= nil then
+				pcall(entry.setUI, value)
+				pcall(entry.apply, value)
+			end
+		end
+	end
+	loadingSaved = false
+end
+
+-- UI helpers --------------------------------------------------------------
+
+-- Saved keys are prefixed with the tab, so "Enabled" on two tabs stays separate.
+local tabScopes = {}
+local function scopeOf(tab)
+	return tabScopes[tab] or "misc"
+end
+
+local function resolveKey(value)
+	if typeof(value) == "EnumItem" then
+		return value
+	end
+	if type(value) == "string" then
+		local ok, item = pcall(function()
+			return Enum.KeyCode[value]
+		end)
+		return ok and item or nil
+	end
+	return nil
+end
+
+local function toBool(value)
+	if type(value) == "boolean" then
+		return value
+	elseif value == 1 or value == "1" or value == "true" then
+		return true
+	elseif value == 0 or value == "0" or value == "false" then
+		return false
+	end
+	return nil
+end
+
+local function addToggle(tab, key, default, apply, description)
+	local fullKey = scopeOf(tab) .. ".toggle." .. key
+	local savedVal = storedValues[fullKey]
+	local def = default
+	local savedBool = toBool(savedVal)
+	if savedBool ~= nil then
+		def = savedBool
+	end
+
+	local handle = tab:AddToggle(key, def, function(state)
+		apply(state)
+		scheduleSave()
+	end, description)
+
+	if default == true and def == false then
+		task.defer(function()
+			pcall(apply, false)
+		end)
+	end
+
+	registry[fullKey] = {
+		resetValue = default,
+		get = function()
+			return handle.Get()
+		end,
+		setUI = function(value)
+			local b = toBool(value)
+			if b ~= nil then
+				handle.Set(b, true)
+			end
+		end,
+		apply = function(value)
+			local b = toBool(value)
+			if b ~= nil then
+				apply(b)
+			end
+		end,
+	}
+	return handle
+end
+
+local function addSlider(tab, key, min, max, default, apply, description)
+	local fullKey = scopeOf(tab) .. ".slider." .. key
+	local savedVal = storedValues[fullKey]
+	local def = default
+	local savedNum = tonumber(savedVal)
+	if savedNum ~= nil then
+		def = math.clamp(savedNum, min, max)
+	end
+
+	local handle = tab:AddSlider(key, min, max, def, function(value)
+		apply(value)
+		scheduleSave()
+	end, description)
+
+	registry[fullKey] = {
+		resetValue = default,
+		get = function()
+			return handle.Get()
+		end,
+		setUI = function(value)
+			local n = tonumber(value)
+			if n ~= nil then
+				handle.Set(n, true)
+			end
+		end,
+		apply = function(value)
+			local n = tonumber(value)
+			if n ~= nil then
+				apply(n)
+			end
+		end,
+	}
+	return handle
+end
+
+local function addDropdown(tab, key, options, apply, description)
+	local fullKey = scopeOf(tab) .. ".dropdown." .. key
+	local savedVal = storedValues[fullKey]
+	if type(savedVal) ~= "string" and savedVal ~= nil then
+		savedVal = tostring(savedVal)
+	end
+	local opts = options
+	if type(savedVal) == "string" and type(options) == "table" then
+		local idx = table.find(options, savedVal)
+		if idx and idx ~= 1 then
+			opts = { savedVal }
+			for i, o in ipairs(options) do
+				if i ~= idx then
+					table.insert(opts, o)
+				end
+			end
+		end
+	end
+
+	local handle = tab:AddDropdown(key, opts, function(value)
+		apply(value)
+		scheduleSave()
+	end, description)
+
+	registry[fullKey] = {
+		resetValue = options[1],
+		get = function()
+			return handle.Get()
+		end,
+		setUI = function(value)
+			if value ~= nil then
+				handle.Set(tostring(value), true)
+			end
+		end,
+		apply = function(value)
+			if value ~= nil then
+				apply(tostring(value))
+			end
+		end,
+	}
+	return handle
+end
+
+local function addKeybind(tab, key, defaultKey, apply, description)
+	local fullKey = scopeOf(tab) .. ".keybind." .. key
+	local savedVal = decodeValue(storedValues[fullKey])
+	local def = defaultKey
+	if typeof(savedVal) == "EnumItem" then
+		def = savedVal
+	elseif type(savedVal) == "string" then
+		local ok, item = pcall(function()
+			return Enum.KeyCode[savedVal]
+		end)
+		if ok and typeof(item) == "EnumItem" then
+			def = item
+		end
+	end
+
+	local handle = tab:AddKeybind(key, def, function(newKey)
+		apply(newKey)
+		scheduleSave()
+	end, description)
+
+	registry[fullKey] = {
+		resetValue = resolveKey(defaultKey) or Enum.KeyCode.Unknown,
+		get = function()
+			return handle.Get()
+		end,
+		setUI = function(value)
+			local resolved = resolveKey(value)
+			if resolved then
+				handle.Set(resolved)
+			end
+		end,
+		apply = function(value)
+			local resolved = resolveKey(value)
+			if resolved then
+				apply(resolved)
+			end
+		end,
+	}
+	return handle
+end
+
+local function addColorPicker(tab, key, defaultColor, apply, description)
+	local fullKey = scopeOf(tab) .. ".color." .. key
+	local savedVal = decodeValue(storedValues[fullKey])
+	local def = defaultColor
+	if typeof(savedVal) == "Color3" then
+		def = savedVal
+	end
+
+	local handle = tab:AddColorPicker(key, def, function(color)
+		apply(color)
+		scheduleSave()
+	end, description)
+
+	if def ~= defaultColor then
+		task.defer(function()
+			pcall(apply, def)
+		end)
+	end
+
+	registry[fullKey] = {
+		resetValue = defaultColor,
+		get = function()
+			return handle.Get()
+		end,
+		setUI = function(value)
+			local c = value
+			if type(value) == "table" then
+				c = decodeValue(value)
+			end
+			if typeof(c) == "Color3" then
+				handle.Set(c)
+			end
+		end,
+		apply = function(value)
+			local c = value
+			if type(value) == "table" then
+				c = decodeValue(value)
+			end
+			if typeof(c) == "Color3" then
+				apply(c)
+			end
+		end,
+	}
+	return handle
+end
+
+local function registerStored(tab, key, default, get, apply)
+	local fullKey = scopeOf(tab) .. ".value." .. key
+	registry[fullKey] = {
+		resetValue = default,
+		get = get,
+		setUI = function(value)
+			apply(value)
+		end,
+		apply = function(value)
+			apply(value)
+		end,
+	}
+end
+
+local COSMETIC_SAVED_FIELDS = { "Skin", "Melee", "Announcer", "KillEffect", "Card", "Theme", "WeaponSkins" }
+
+for _, field in ipairs(COSMETIC_SAVED_FIELDS) do
+	registerStored("misc", "Cosmetic " .. field, "", function()
+		return Config.Cosmetics[field] or ""
+	end, function(value)
+		Config.Cosmetics[field] = type(value) == "string" and value or ""
+	end)
+end
+
+storedValues = readStored()
+
+do
+	local savedAccent = decodeValue(storedValues["settings.color.Accent"])
+	if typeof(savedAccent) == "Color3" then
+		currentAccent = savedAccent
+	end
+end
+
+-- Window ------------------------------------------------------------------
+
+Window = Library:MakeWindow({
+	Name = "XENOX",
+	SubTitle = "Arsenal - aim assist",
+	ToggleKey = Enum.KeyCode.RightControl,
+	Theme = {
+		Accent = currentAccent,
+	},
+	CloseCallback = function()
+		if teardown then
+			teardown()
+		end
+	end,
+})
+
+local AimTab = Window:AddTab("Combat", "Aim assistance")
+tabScopes[AimTab] = "aim"
+
+AimTab:AddSection("MAIN")
+
+aimToggleHandle = addToggle(AimTab, "Enabled", false, function(state)
+	Config.Enabled = state
+end, "Master switch for the aimbot")
+
+addKeybind(AimTab, "Aim Key", "E", function(key)
+	Config.AimKey = key
+end, "The key the aimbot reacts to")
+
+addDropdown(AimTab, "Aim Mode", { "Hold", "Toggle", "Always" }, function(value)
+	Config.Mode = value
+	toggledOn = false
+end, "Hold: aim while the key is down - Toggle: press the key to flip - Always: ignore the key")
+
+AimTab:AddSection("TARGETING")
+
+addSlider(AimTab, "FOV", 30, 500, 150, function(value)
+	Config.FOV = value
+end, "Radius in pixels around the crosshair that accepts a target")
+
+addSlider(AimTab, "Range", 50, 500, 500, function(value)
+	Config.Range = value
+end, "Only aim at targets within this many studs")
+
+addSlider(AimTab, "Smoothness", 1, 20, 3, function(value)
+	Config.Smooth = value
+end, "1 = snap instantly, higher = slower tracking")
+
+addDropdown(AimTab, "Target Part", { "Head", "Upper Torso", "Humanoid Root Part" }, function(value)
+	Config.Part = value
+end, "Which body part to aim at")
+
+addDropdown(AimTab, "Priority", { "Crosshair", "Distance", "Health" }, function(value)
+	Config.Priority = value
+end, "How to pick one target when several are inside the FOV")
+
+addSlider(AimTab, "Prediction", 0, 200, 0, function(value)
+	Config.Prediction = value
+end, "Lead moving targets. 0 = off, 100 = normal lead for fast bullets")
+
+addSlider(AimTab, "Humanize", 0, 10, 0, function(value)
+	Config.Humanize = value
+end, "Small random mouse offset so the aim looks less robotic")
+
+addToggle(AimTab, "Silent Aim (CFrame Spoof)", false, function(state)
+	Config.SilentAim = state
+	if state and not silentIndexOk then
+		notify("Silent Aim", "This executor cannot hook the camera", 3)
+	end
+end, "Spoofs the camera CFrame while you hold fire: shots go to the target inside Silent FOV")
+
+addSlider(AimTab, "Silent FOV", 10, 500, 150, function(value)
+	Config.SilentFOV = value
+end, "Radius in pixels around the crosshair that Silent Aim uses")
+
+addToggle(AimTab, "Ragebot", false, function(state)
+	Config.Ragebot = state
+	if state and not silentIndexOk then
+		notify("Ragebot", "This executor cannot hook the camera", 3)
+	end
+end, "Silent aim + triggerbot with no FOV limit. Fires at any enemy you can see")
+
+addSlider(AimTab, "Rage Fire Rate", 1, 30, 12, function(value)
+	Config.RageFireRate = value
+end, "How many times per second Ragebot clicks fire")
+
+addToggle(AimTab, "Triggerbot", false, function(state)
+	Config.Triggerbot = state
+end, "Fire by itself when an enemy is inside the trigger radius")
+
+addSlider(AimTab, "Trigger Radius", 1, 60, 10, function(value)
+	Config.TriggerRadius = value
+end, "Pixels around the crosshair that count for the triggerbot")
+
+addToggle(AimTab, "Team Check", false, function(state)
+	Config.TeamCheck = state
+end, "Never aim at players on your own team")
+
+addToggle(AimTab, "Wall Check", true, function(state)
+	Config.WallCheck = state
+end, "Never aim at players you cannot see")
+
+addToggle(AimTab, "FOV Circle", true, function(state)
+	Config.ShowFOV = state
+end, "Draw the aim radius around the crosshair")
+
+addDropdown(AimTab, "FOV Style", { "Ring", "Dot", "Ring + Dot" }, function(value)
+	Config.FovStyle = value
+end, "How the FOV circle looks")
+
+statusLabel = AimTab:AddLabel("Target: none")
+
+local EspTab = Window:AddTab("Esp", "Player visuals")
+tabScopes[EspTab] = "esp"
+
+EspTab:AddSection("ESP")
+
+espToggleHandle = addToggle(EspTab, "Enabled", true, function(state)
+	Config.Esp.Enabled = state
+end, "Draw boxes and info on other players")
+
+addToggle(EspTab, "Box", true, function(state)
+	Config.Esp.Box = state
+end, "Outline box around each player")
+
+addToggle(EspTab, "Names", true, function(state)
+	Config.Esp.Names = state
+end, "Name and distance above the box")
+
+addToggle(EspTab, "Health Bars", true, function(state)
+	Config.Esp.Health = state
+end, "Health bar on the left of the box")
+
+addToggle(EspTab, "Tracers", false, function(state)
+	Config.Esp.Tracers = state
+end, "Line from the bottom of the screen to each player")
+
+addToggle(EspTab, "Chams", true, function(state)
+	Config.Esp.Chams = state
+end, "Coloured highlight glow on other players")
+
+addToggle(EspTab, "Weapons", true, function(state)
+	Config.Esp.Weapons = state
+end, "Show the weapon each player is holding")
+
+addToggle(EspTab, "Teams", true, function(state)
+	Config.Esp.Teams = state
+end, "Show the team name next to the weapon")
+
+addToggle(EspTab, "Skeleton", false, function(state)
+	Config.Esp.Skeleton = state
+end, "Draw lines on the body of each player")
+
+addToggle(EspTab, "Off-screen Arrows", false, function(state)
+	Config.Esp.Offscreen = state
+end, "Show an arrow at the screen edge for players off screen")
+
+addToggle(EspTab, "Enemy Count", true, function(state)
+	Config.Esp.EnemyCount = state
+end, "Show enemy count and nearest enemy in the Match HUD")
+
+EspTab:AddSection("FILTERS")
+
+addToggle(EspTab, "Through Walls", true, function(state)
+	Config.Esp.ThroughWalls = state
+end, "Off = only show players you can actually see")
+
+addToggle(EspTab, "Team Check", false, function(state)
+	Config.Esp.TeamCheck = state
+end, "Hide players on your own team")
+
+addSlider(EspTab, "Max Distance", 200, 8000, 2500, function(value)
+	Config.Esp.MaxDist = value
+end, "Hide players further away than this (studs)")
+
+addColorPicker(EspTab, "ESP Color", DEFAULT_ACCENT, function(color)
+	Config.Esp.Color = color
+	for _, entry in pairs(espCache) do
+		entry.box.Color = color
+		entry.name.Color = color
+		if entry.weapon then
+			entry.weapon.Color = color
+		end
+		entry.tracer.Color = color
+		if entry.bones then
+			for _, line in ipairs(entry.bones) do
+				line.Color = color
+			end
+		end
+		if entry.arrows then
+			for _, line in ipairs(entry.arrows) do
+				line.Color = color
+			end
+		end
+		if entry.highlight then
+			entry.highlight.FillColor = color
+			entry.highlight.OutlineColor = color
+		end
+	end
+end, "Colour of boxes, names, weapons, tracers and chams")
+
+local InfoTab = Window:AddTab("Info", "Overlays and tools")
+tabScopes[InfoTab] = "info"
+
+InfoTab:AddSection("WEAPON INFO")
+
+addToggle(InfoTab, "Weapon Info", true, function(state)
+	Config.Info.WeaponInfo = state
+end, "Panel with the stats of the weapon you are holding")
+
+InfoTab:AddSection("MATCH HUD")
+
+addToggle(InfoTab, "Match HUD", true, function(state)
+	Config.Info.MatchHud = state
+end, "Map, mode, round timer and team score")
+
+InfoTab:AddSection("REMOTE VIEWER")
+
+addToggle(InfoTab, "Enabled", false, function(state)
+	Config.Info.RemoteViewer = state
+	if state and not remoteHookOk then
+		notify("Remote Viewer", "This executor cannot hook remotes", 3)
+	end
+end, "Log the remotes the game sends to the server")
+
+addSlider(InfoTab, "Lines", 3, 20, 10, function(value)
+	Config.Info.RemoteLines = value
+end, "How many remote calls to show")
+
+InfoTab:AddButton("Clear Remote Log", function()
+	remoteLog = {}
+end, "Empty the remote log")
+
+InfoTab:AddSection("SERVER")
+
+addToggle(InfoTab, "Server Bar", true, function(state)
+	Config.Info.ServerBar = state
+end, "Show FPS, ping, server location and session time")
+
+InfoTab:AddSection("PLAYER LIST")
+
+addToggle(InfoTab, "Player List", false, function(state)
+	Config.Info.PlayerList = state
+end, "Show all players with distance, team and health")
+
+addSlider(InfoTab, "List Size", 3, 12, 6, function(value)
+	Config.Info.PlayerListSize = value
+end, "How many players to show in the player list")
+
+InfoTab:AddSection("OVERLAY LAYOUT")
+
+addSlider(InfoTab, "Overlay Scale", 70, 140, 100, function(value)
+	Config.Info.OverlayScale = value
+end, "Size of all Info panels in percent")
+
+addSlider(InfoTab, "Offset X", -500, 500, 0, function(value)
+	Config.Info.OverlayOffsetX = value
+end, "Move all Info panels left or right")
+
+addSlider(InfoTab, "Offset Y", -300, 300, 0, function(value)
+	Config.Info.OverlayOffsetY = value
+end, "Move all Info panels up or down")
+
+local MiscTab = Window:AddTab("Misc", "Extra tools")
+tabScopes[MiscTab] = "misc"
+
+MiscTab:AddSection("HITBOX")
+
+addToggle(MiscTab, "Hitbox Expander", false, function(state)
+	Config.HitboxExpander = state
+end, "Make enemy hitboxes bigger on your screen")
+
+addSlider(MiscTab, "Hitbox Scale", 1, 6, 2, function(value)
+	Config.HitboxSize = value
+end, "Size multiplier for the expanded hitbox")
+
+addDropdown(MiscTab, "Hitbox Part", { "Game Hitbox", "Head", "Upper Torso", "Humanoid Root Part", "Head + Torso" }, function(value)
+	Config.HitboxPart = value
+end, "Which body part to expand. Game Hitbox is the box the game uses to detect hits")
+
+addToggle(MiscTab, "Hide Hitbox", true, function(state)
+	Config.HitboxHidden = state
+end, "Make the expanded part invisible so it is less obvious")
+
+MiscTab:AddSection("WEAPONS")
+
+addToggle(MiscTab, "Infinite Ammo", false, function(state)
+	Config.InfiniteAmmo = state
+end, "Keep ammo at the amount below for every gun")
+
+addSlider(MiscTab, "Ammo Amount", 50, 9999, 999, function(value)
+	Config.AmmoAmount = value
+end, "Ammo number shown on the HUD. Real ammo stays at normal values so guns keep working")
+
+addToggle(MiscTab, "Fast Shoot", false, function(state)
+	Config.FastShoot = state
+end, "Fire guns faster than normal")
+
+addSlider(MiscTab, "Shoot Speed", 1, 10, 3, function(value)
+	Config.ShootSpeed = value
+end, "How many times faster guns shoot")
+
+addToggle(MiscTab, "Fast Swing", false, function(state)
+	Config.FastSwing = state
+end, "Swing knives and melee weapons faster than normal")
+
+addSlider(MiscTab, "Swing Speed", 1, 10, 3, function(value)
+	Config.SwingSpeed = value
+end, "How many times faster knives swing")
+
+MiscTab:AddSection("COSMETICS")
+
+addToggle(MiscTab, "Unlock All Cosmetics", false, function(state)
+	Config.UnlockCosmetics = state
+end, "Show all characters, knife skins, announcers, kill effects, victory themes, cards and more as owned in your locker on your client. Pick them in the locker as normal")
+
+local HotkeyTab = Window:AddTab("Hotkeys", "Quick keys")
+tabScopes[HotkeyTab] = "hotkeys"
+
+HotkeyTab:AddSection("WEAPON")
+
+addKeybind(HotkeyTab, "Reload", "R", function(key)
+	Config.Hotkeys.Reload = key
+end, "Press to reload (sends R to the game)")
+
+addKeybind(HotkeyTab, "Slot 1", "One", function(key)
+	Config.Hotkeys.Slot1 = key
+end, "Press to equip weapon slot 1")
+
+addKeybind(HotkeyTab, "Slot 2", "Two", function(key)
+	Config.Hotkeys.Slot2 = key
+end, "Press to equip weapon slot 2")
+
+addKeybind(HotkeyTab, "Slot 3", "Three", function(key)
+	Config.Hotkeys.Slot3 = key
+end, "Press to equip weapon slot 3")
+
+HotkeyTab:AddSection("TOGGLES")
+
+addKeybind(HotkeyTab, "Toggle Aim", "F2", function(key)
+	Config.Hotkeys.ToggleAim = key
+end, "Press to switch the aimbot on or off")
+
+addKeybind(HotkeyTab, "Toggle ESP", "F1", function(key)
+	Config.Hotkeys.ToggleESP = key
+end, "Press to switch the ESP on or off")
+
+local SettingsTab = Window:AddTab("Settings")
+tabScopes[SettingsTab] = "settings"
+
+SettingsTab:AddSection("APPEARANCE")
+
+addColorPicker(SettingsTab, "Accent", DEFAULT_ACCENT, function(color)
+	currentAccent = color
+	Window:SetAccent(color)
+	if fovCircle then
+		fovCircle.Color = color
+	end
+	if fovDot then
+		fovDot.Color = color
+	end
+end, "Menu accent colour, also used for the FOV circle and overlays")
+
+SettingsTab:AddSection("PROFILES")
+
+SettingsTab:AddInput("Profile Name", "main", function(value)
+	profileName = value
+end, "Name used by the save button")
+
+refreshProfileList()
+
+profileDropdown = SettingsTab:AddDropdown("Profiles", listProfiles(), function(value)
+	selectedProfileName = tostring(value)
+end, "Pick a saved profile")
+
+SettingsTab:AddButton("Save Profile", function()
+	saveProfile(profileName)
+end, "Save all current settings into the profile name above")
+
+SettingsTab:AddButton("Load Profile", function()
+	loadProfile(selectedProfileName)
+end, "Load the selected profile")
+
+SettingsTab:AddButton("Delete Profile", function()
+	deleteProfile(selectedProfileName)
+end, "Delete the selected profile")
+
+SettingsTab:AddButton("Reset Settings", function()
+	resetSettings()
+end, "Put every option back to its default", "normal")
+
+profileCodeInput = SettingsTab:AddInput("Profile Code", "", function(value)
+	profileCode = value
+end, "Paste a profile code here, then press Import Profile")
+
+SettingsTab:AddButton("Export Profile", function()
+	exportProfileCode()
+end, "Copy all current settings as a code to the clipboard", "normal")
+
+SettingsTab:AddButton("Import Profile", function()
+	importProfileCode(profileCode)
+end, "Load settings from the code in the Profile Code box", "normal")
+
+SettingsTab:AddSection("SCRIPT")
+
+SettingsTab:AddLabel(fsOk and ("Autosave: " .. CONFIG_FILE) or "Autosave: unavailable in this executor")
+
+SettingsTab:AddButton("Unload", function()
+	teardown()
+	Window:Destroy()
+end, "Stop aiming and remove the menu", "primary")
+
+refreshProfileList()
+
+-- Aim logic ---------------------------------------------------------------
+
+fovCircle = Drawing.new("Circle")
+fovCircle.Color = currentAccent
+fovCircle.Thickness = 1.5
+fovCircle.Filled = false
+fovCircle.Transparency = 0.35
+fovCircle.Visible = false
+
+fovDot = Drawing.new("Circle")
+fovDot.Color = currentAccent
+fovDot.Thickness = 1
+fovDot.Filled = true
+fovDot.Transparency = 0.25
+fovDot.Radius = 2
+fovDot.Visible = false
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function resolvePart(character)
+	local names = PART_ALIASES[Config.Part] or PART_ALIASES.Head
+	for _, name in ipairs(names) do
+		local part = character:FindFirstChild(name)
+		if part then
+			return part
+		end
+	end
+	return character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Head")
+end
+
+local function isEnemy(player)
+	if player == LocalPlayer then
+		return false
+	end
+	if Config.TeamCheck and LocalPlayer.Team and player.Team and LocalPlayer.Team == player.Team then
+		return false
+	end
+	return true
+end
+
+local function isAlive(character)
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	return humanoid ~= nil and humanoid.Health > 0
+end
+
+local function localAlive()
+	local character = LocalPlayer.Character
+	return character ~= nil and isAlive(character)
+end
+
+local function canSee(camera, character, position)
+	if not Config.WallCheck then
+		return true
+	end
+	local origin = camera.CFrame.Position
+	local exclude = {}
+	if LocalPlayer.Character then
+		table.insert(exclude, LocalPlayer.Character)
+	end
+	table.insert(exclude, camera)
+	rayParams.FilterDescendantsInstances = exclude
+	local result = Workspace:Raycast(origin, position - origin, rayParams)
+	if not result then
+		return true
+	end
+	return result.Instance:IsDescendantOf(character)
+end
+
+local function predictPoint(part, origin)
+	local lead = (tonumber(Config.Prediction) or 0) / 100
+	if lead <= 0 then
+		return part.Position
+	end
+	local velocity = part.AssemblyLinearVelocity
+	local dist = (part.Position - origin).Magnitude
+	return part.Position + velocity * (dist / 2000) * lead
+end
+
+local function findTarget(camera, radiusPixels, ignoreFov, ignoreWalls, ignoreScreen)
+	local viewport = camera.ViewportSize
+	local center = viewport * 0.5
+	local maxPixels = radiusPixels or math.max(Config.FOV, 1)
+	local best = nil
+	local bestScore = math.huge
+	local range = Config.Range or 500
+	local camPos = camera.CFrame.Position
+
+	local localRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local localOrigin = localRoot and localRoot.Position or camPos
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if isEnemy(player) then
+			local character = player.Character
+			if character and isAlive(character) then
+				local part = resolvePart(character)
+				if part then
+					local targetPos = predictPoint(part, camPos)
+					local studs = (targetPos - localOrigin).Magnitude
+					if studs <= range then
+						local screen = camera:WorldToViewportPoint(targetPos)
+						local pixelOk = false
+						local pixelDist = 0
+						if ignoreScreen then
+							pixelOk = true
+						elseif screen.Z > 0 then
+							pixelDist = (Vector2.new(screen.X, screen.Y) - center).Magnitude
+							pixelOk = pixelDist <= maxPixels
+							if ignoreFov then
+								pixelOk = screen.X >= 0 and screen.X <= viewport.X
+									and screen.Y >= 0 and screen.Y <= viewport.Y
+							end
+						end
+						if pixelOk then
+							if (ignoreWalls or canSee(camera, character, part.Position)) then
+								local score = pixelDist
+								if Config.Priority == "Distance" then
+									score = studs
+								elseif Config.Priority == "Health" then
+									local humanoid = character:FindFirstChildOfClass("Humanoid")
+									score = humanoid and humanoid.Health or 0
+								end
+								if score < bestScore then
+									best = player
+									bestScore = score
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return best
+end
+
+local function aimPointFor(player, camera)
+	local character = player and player.Character
+	if not character then
+		return nil, nil
+	end
+	local part = resolvePart(character)
+	if not part then
+		return nil, nil
+	end
+	return part, predictPoint(part, camera.CFrame.Position)
+end
+
+local function spoofBlockedSource(source)
+	if type(source) ~= "string" or source == "" then
+		return true
+	end
+	if source:find("CameraModule", 1, true) then
+		return true
+	end
+	if source:find("ControlModule", 1, true) then
+		return true
+	end
+	if source:find("Modules.Trails", 1, true) then
+		return true
+	end
+	if source:find("SleighDefenseAnimator", 1, true) then
+		return true
+	end
+	if source:find("Client.Game.Character", 1, true) then
+		return true
+	end
+	return false
+end
+
+local function resolveSilentAim(camera)
+	if camera == nil or camera ~= Workspace.CurrentCamera then
+		return nil
+	end
+	if silentFrame == silentFrameId and silentCamera == camera then
+		return silentCFrame
+	end
+	silentFrame = silentFrameId
+	silentCamera = camera
+	silentCFrame = nil
+	if not silentIndexOk or not localAlive() then
+		return nil
+	end
+	local camPos = camera.CFrame.Position
+	if Config.Ragebot and ragePos ~= nil then
+		local shootOrigin = camPos
+		if rageOrbitActive and rageOrbitSpoofCF then
+			shootOrigin = rageOrbitSpoofCF.Position
+		end
+		if (ragePos - shootOrigin).Magnitude >= 1 then
+			silentCFrame = CFrame.lookAt(shootOrigin, ragePos)
+			return silentCFrame
+		end
+	end
+	if not Config.SilentAim then
+		return nil
+	end
+	if not (firing or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) then
+		return nil
+	end
+	local target = findTarget(camera, Config.SilentFOV or Config.FOV)
+	if not target then
+		return nil
+	end
+	local part, aimPos = aimPointFor(target, camera)
+	if not part or not aimPos then
+		return nil
+	end
+	if (aimPos - camPos).Magnitude < 1 then
+		return nil
+	end
+	silentCFrame = CFrame.lookAt(camPos, aimPos)
+	return silentCFrame
+end
+
+local function isAiming()
+	if not Config.Enabled then
+		return false
+	end
+	if Config.Mode == "Always" then
+		return true
+	end
+	if Config.Mode == "Toggle" then
+		return toggledOn
+	end
+	return keyHeld
+end
+
+local function setFiring(state)
+	state = state == true
+	if state == firing then
+		return
+	end
+	firing = state
+	if state then
+		mouse1press()
+	else
+		mouse1release()
+	end
+end
+
+local function rageOrbitRoot()
+	local character = LocalPlayer.Character
+	return character and character:FindFirstChild("HumanoidRootPart")
+end
+
+local function stopRageOrbit()
+	rageOrbitActive = false
+	rageOrbitTarget = nil
+	local root = rageOrbitRoot()
+	if root and rageOrbitRealCF then
+		pcall(function()
+			root.CFrame = rageOrbitRealCF
+		end)
+	end
+	rageOrbitRealCF = nil
+	rageOrbitSpoofCF = nil
+	rageOrbitAngle = 0
+end
+
+local function restoreRageOrbitReal()
+	if not rageOrbitActive or not rageOrbitRealCF then
+		return
+	end
+	local root = rageOrbitRoot()
+	if root then
+		pcall(function()
+			root.CFrame = rageOrbitRealCF
+		end)
+	end
+end
+
+local function startRageOrbit(target)
+	if not target then
+		return false
+	end
+	local targetCharacter = target.Character
+	local targetRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
+	if not targetRoot or not localAlive() then
+		stopRageOrbit()
+		return false
+	end
+	if not rageOrbitActive then
+		local root = rageOrbitRoot()
+		if not root then
+			return false
+		end
+		rageOrbitRealCF = root.CFrame
+		rageOrbitAngle = math.random() * math.pi * 2
+		rageOrbitActive = true
+	end
+	rageOrbitTarget = target
+	return true
+end
+
+local function rageOrbitHeartbeatStep(dt)
+	if not rageOrbitActive then
+		return
+	end
+	local root = rageOrbitRoot()
+	local targetCharacter = rageOrbitTarget and rageOrbitTarget.Character
+	local targetRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
+	local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if not (root and targetRoot and humanoid and humanoid.Health > 0 and isAlive(targetCharacter)) then
+		stopRageOrbit()
+		return
+	end
+	rageOrbitRealCF = root.CFrame
+	rageOrbitAngle = (rageOrbitAngle + dt * RAGE_ORBIT_SPEED) % (math.pi * 2)
+	local center = targetRoot.Position
+	local offset = Vector3.new(
+		math.cos(rageOrbitAngle) * RAGE_ORBIT_RADIUS,
+		RAGE_ORBIT_HEIGHT,
+		math.sin(rageOrbitAngle) * RAGE_ORBIT_RADIUS
+	)
+	rageOrbitSpoofCF = CFrame.lookAt(center + offset, center)
+	pcall(function()
+		root.CFrame = rageOrbitSpoofCF
+	end)
+end
+
+local function setStatus(name)
+	local text = "Target: " .. name
+	if text ~= statusText then
+		statusText = text
+		if statusLabel then
+			statusLabel.Text = text
+		end
+	end
+end
+
+local function step()
+	local camera = Workspace.CurrentCamera
+	if not camera then
+		return
+	end
+
+	silentFrameId = silentFrameId + 1
+	local center = camera.ViewportSize * 0.5
+
+	if fovCircle and fovDot then
+		local style = Config.FovStyle or "Ring"
+		local show = Config.ShowFOV
+		fovCircle.Position = center
+		fovCircle.Radius = Config.FOV
+		fovCircle.Visible = show and (style == "Ring" or style == "Ring + Dot")
+		fovDot.Position = center
+		fovDot.Visible = show and (style == "Dot" or style == "Ring + Dot")
+	end
+
+	local target = nil
+	if isAiming() and localAlive() then
+		target = findTarget(camera, Config.FOV)
+	end
+
+	local triggerTarget = nil
+	if Config.Triggerbot and localAlive() then
+		triggerTarget = findTarget(camera, Config.TriggerRadius)
+	end
+
+	local rageTarget = nil
+	if Config.Ragebot and localAlive() then
+		rageTarget = findTarget(camera, 0, true, true, true)
+	end
+	ragePos = nil
+	if rageTarget then
+		local _, rageAim = aimPointFor(rageTarget, camera)
+		ragePos = rageAim
+		startRageOrbit(rageTarget)
+		local rate = math.clamp(tonumber(Config.RageFireRate) or 12, 1, 30)
+		local now = os.clock()
+		if now >= rageNextClick then
+			rageNextClick = now + 1 / rate
+			pcall(mouse1press)
+			task.delay(0.025, function()
+				if not tornDown then
+					pcall(mouse1release)
+				end
+			end)
+		end
+	else
+		rageNextClick = 0
+		if rageOrbitActive then
+			stopRageOrbit()
+		end
+	end
+
+	local firingWanted = false
+	local part, aimPos = nil, nil
+	if target then
+		part, aimPos = aimPointFor(target, camera)
+	end
+
+	if part and aimPos then
+		local screen = camera:WorldToViewportPoint(aimPos)
+		local delta = Vector2.new(screen.X - center.X, screen.Y - center.Y)
+		local factor = 1 / math.max(Config.Smooth, 1)
+		local mx = delta.X * factor
+		local my = delta.Y * factor
+		local jitter = tonumber(Config.Humanize) or 0
+		if jitter > 0 then
+			local j = jitter * 0.35
+			mx = mx + aimRng:NextNumber(-j, j)
+			my = my + aimRng:NextNumber(-j, j)
+		end
+		mousemoverel(mx, my)
+		setStatus(target.Name)
+	end
+
+	if rageTarget then
+		if not target then
+			setStatus("rage: " .. rageTarget.Name)
+		end
+	elseif triggerTarget then
+		firingWanted = true
+		if not target then
+			setStatus("trigger: " .. triggerTarget.Name)
+		end
+	end
+
+	setFiring(firingWanted)
+
+	if not target and not triggerTarget and not rageTarget then
+		setStatus("none")
+	end
+end
+
+-- ESP ---------------------------------------------------------------------
+
+local ESP_FONT = (Drawing.Fonts and Drawing.Fonts.Plex) or 0
+local espActive = false
+
+local BONE_LINKS = {
+	{ "Head", "UpperTorso" },
+	{ "UpperTorso", "LowerTorso" },
+	{ "UpperTorso", "LeftUpperArm" },
+	{ "LeftUpperArm", "LeftLowerArm" },
+	{ "LeftLowerArm", "LeftHand" },
+	{ "UpperTorso", "RightUpperArm" },
+	{ "RightUpperArm", "RightLowerArm" },
+	{ "RightLowerArm", "RightHand" },
+	{ "LowerTorso", "LeftUpperLeg" },
+	{ "LeftUpperLeg", "LeftLowerLeg" },
+	{ "LeftLowerLeg", "LeftFoot" },
+	{ "LowerTorso", "RightUpperLeg" },
+	{ "RightUpperLeg", "RightLowerLeg" },
+	{ "RightLowerLeg", "RightFoot" },
+}
+
+local function setHighlight(entry, character, esp, color)
+	local highlight = entry.highlight
+	if not highlight then
+		return
+	end
+	color = color or esp.Color
+	if esp.Chams then
+		highlight.FillColor = color
+		highlight.OutlineColor = color
+		highlight.FillTransparency = 0.65
+		highlight.OutlineTransparency = 0
+		highlight.DepthMode = esp.ThroughWalls
+			and Enum.HighlightDepthMode.AlwaysOnTop
+			or Enum.HighlightDepthMode.Occluded
+		if highlight.Adornee ~= character then
+			highlight.Adornee = character
+		end
+		if highlight.Parent ~= character then
+			highlight.Parent = character
+		end
+		highlight.Enabled = true
+	else
+		highlight.Enabled = false
+		if highlight.Parent ~= nil then
+			highlight.Parent = nil
+		end
+	end
+end
+
+local function hideEsp(entry)
+	entry.box.Visible = false
+	entry.healthBg.Visible = false
+	entry.healthFg.Visible = false
+	entry.name.Visible = false
+	entry.weapon.Visible = false
+	entry.tracer.Visible = false
+	if entry.bones then
+		for _, line in ipairs(entry.bones) do
+			line.Visible = false
+		end
+	end
+	if entry.arrows then
+		for _, line in ipairs(entry.arrows) do
+			line.Visible = false
+		end
+	end
+	if entry.highlight then
+		entry.highlight.Enabled = false
+		if entry.highlight.Parent ~= nil then
+			entry.highlight.Parent = nil
+		end
+	end
+end
+
+local function makeEsp()
+	local color = Config.Esp.Color
+
+	local entry = {
+		box = Drawing.new("Square"),
+		healthBg = Drawing.new("Square"),
+		healthFg = Drawing.new("Square"),
+		name = Drawing.new("Text"),
+		weapon = Drawing.new("Text"),
+		tracer = Drawing.new("Line"),
+		bones = {},
+		arrows = {},
+		highlight = Instance.new("Highlight"),
+	}
+
+	entry.box.Thickness = 1
+	entry.box.Color = color
+
+	entry.healthBg.Filled = true
+	entry.healthBg.Color = Color3.fromRGB(22, 22, 26)
+
+	entry.healthFg.Filled = true
+
+	entry.name.Font = ESP_FONT
+	entry.name.Size = 13
+	entry.name.Center = true
+	entry.name.Outline = true
+	entry.name.OutlineColor = Color3.new(0, 0, 0)
+	entry.name.Color = color
+
+	entry.weapon.Font = ESP_FONT
+	entry.weapon.Size = 12
+	entry.weapon.Center = true
+	entry.weapon.Outline = true
+	entry.weapon.OutlineColor = Color3.new(0, 0, 0)
+	entry.weapon.Color = color
+
+	entry.tracer.Thickness = 1
+	entry.tracer.Color = color
+
+	entry.highlight.Name = "XENOX_ESP"
+	entry.highlight.FillColor = color
+	entry.highlight.OutlineColor = color
+	entry.highlight.FillTransparency = 0.65
+	entry.highlight.OutlineTransparency = 0
+	entry.highlight.Enabled = false
+
+	for i = 1, #BONE_LINKS do
+		local line = Drawing.new("Line")
+		line.Color = color
+		line.Thickness = 1
+		line.Transparency = 0.85
+		line.Visible = false
+		entry.bones[i] = line
+	end
+
+	for i = 1, 3 do
+		local line = Drawing.new("Line")
+		line.Color = color
+		line.Thickness = 1.5
+		line.Visible = false
+		entry.arrows[i] = line
+	end
+
+	hideEsp(entry)
+	return entry
+end
+
+local function destroyEsp(player)
+	local entry = espCache[player]
+	if not entry then
+		return
+	end
+	espCache[player] = nil
+	for key, value in pairs(entry) do
+		if key == "highlight" then
+			if value then
+				pcall(function()
+					value:Destroy()
+				end)
+			end
+		elseif type(value) == "table" then
+			for _, object in ipairs(value) do
+				pcall(function()
+					object:Remove()
+				end)
+			end
+		elseif value then
+			pcall(function()
+				value:Remove()
+			end)
+		end
+	end
+end
+
+local function destroyAllEsp()
+	for player in pairs(espCache) do
+		destroyEsp(player)
+	end
+end
+
+local function hideBones(entry)
+	if entry.bones then
+		for _, line in ipairs(entry.bones) do
+			line.Visible = false
+		end
+	end
+end
+
+local function hideArrows(entry)
+	if entry.arrows then
+		for _, line in ipairs(entry.arrows) do
+			line.Visible = false
+		end
+	end
+end
+
+local function updateSkeleton(entry, character, camera, color)
+	local bones = entry.bones
+	if not bones then
+		return
+	end
+	for i, link in ipairs(BONE_LINKS) do
+		local line = bones[i]
+		local partA = character:FindFirstChild(link[1])
+		local partB = character:FindFirstChild(link[2])
+		local shown = false
+		if partA and partB and partA:IsA("BasePart") and partB:IsA("BasePart") then
+			local a = camera:WorldToViewportPoint(partA.Position)
+			local b = camera:WorldToViewportPoint(partB.Position)
+			if a.Z > 0 and b.Z > 0 then
+				line.From = Vector2.new(a.X, a.Y)
+				line.To = Vector2.new(b.X, b.Y)
+				line.Color = color
+				line.Visible = true
+				shown = true
+			end
+		end
+		if not shown then
+			line.Visible = false
+		end
+	end
+end
+
+local function updateArrows(entry, camera, viewport, position, color)
+	local arrows = entry.arrows
+	if not arrows then
+		return
+	end
+	local center = viewport * 0.5
+	local screen = camera:WorldToViewportPoint(position)
+	local raw = Vector2.new(screen.X - center.X, screen.Y - center.Y)
+	if screen.Z <= 0 then
+		raw = -raw
+	end
+	if raw.Magnitude < 1 then
+		raw = Vector2.new(0, -1)
+	end
+	local dir = raw.Unit
+	local margin = 56
+	local halfX = math.max(center.X - margin, 10)
+	local halfY = math.max(center.Y - margin, 10)
+	local stepX = math.abs(dir.X) > 0.0001 and (halfX / math.abs(dir.X)) or math.huge
+	local stepY = math.abs(dir.Y) > 0.0001 and (halfY / math.abs(dir.Y)) or math.huge
+	local arrowPos = center + dir * math.min(stepX, stepY)
+	local perp = Vector2.new(-dir.Y, dir.X)
+	local tip = arrowPos + dir * 12
+	local base = arrowPos - dir * 4
+	arrows[1].From = arrowPos - dir * 12
+	arrows[1].To = tip
+	arrows[2].From = base + perp * 7
+	arrows[2].To = tip
+	arrows[3].From = base - perp * 7
+	arrows[3].To = tip
+	for i = 1, 3 do
+		arrows[i].Color = color
+		arrows[i].Visible = true
+	end
+end
+
+local function teamLabel(player)
+	if not Config.Esp.Teams or not player.Team then
+		return ""
+	end
+	local raw = tostring(player.Team.Name)
+	return TEAM_NAMES[raw] or raw
+end
+
+local function espStep()
+	local esp = Config.Esp
+
+	if not esp.Enabled then
+		if espActive then
+			espActive = false
+			for _, entry in pairs(espCache) do
+				hideEsp(entry)
+			end
+		end
+		return
+	end
+	espActive = true
+
+	local camera = Workspace.CurrentCamera
+	if not camera then
+		return
+	end
+	local viewport = camera.ViewportSize
+	local origin = camera.CFrame.Position
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer then
+			local character = player.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			local head = character and character:FindFirstChild("Head")
+
+			if not (character and humanoid and root and head and humanoid.Health > 0) then
+				local entry = espCache[player]
+				if entry then
+					hideEsp(entry)
+				end
+			else
+				local entry = espCache[player]
+				if not entry then
+					entry = makeEsp()
+					espCache[player] = entry
+				end
+
+				local teamSkip = esp.TeamCheck
+					and LocalPlayer.Team ~= nil
+					and player.Team ~= nil
+					and LocalPlayer.Team == player.Team
+				local distance = (root.Position - origin).Magnitude
+				local color = esp.Color
+
+				local occluded = false
+				if not teamSkip and distance <= esp.MaxDist and not esp.ThroughWalls then
+					local exclude = {}
+					if LocalPlayer.Character then
+						table.insert(exclude, LocalPlayer.Character)
+					end
+					table.insert(exclude, camera)
+					rayParams.FilterDescendantsInstances = exclude
+					local hit = Workspace:Raycast(origin, root.Position - origin, rayParams)
+					occluded = hit ~= nil and not hit.Instance:IsDescendantOf(character)
+				end
+
+				local top = camera:WorldToViewportPoint(head.Position + Vector3.new(0, head.Size.Y * 0.5, 0))
+				local bottom = camera:WorldToViewportPoint(root.Position - Vector3.new(0, root.Size.Y * 0.5, 0))
+
+				local visible = false
+				if not teamSkip and not occluded and distance <= esp.MaxDist and top.Z > 0 and bottom.Z > 0 then
+					local height = bottom.Y - top.Y
+					if height >= 6 then
+						visible = true
+						local width = height * 0.6
+						local centerX = (top.X + bottom.X) * 0.5
+						local boxPosition = Vector2.new(centerX - width * 0.5, top.Y)
+
+						entry.box.Visible = esp.Box
+						entry.box.Position = boxPosition
+						entry.box.Size = Vector2.new(width, height)
+						entry.box.Color = color
+
+						local ratio = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+						local barHeight = height * ratio
+
+						entry.healthBg.Visible = esp.Health
+						entry.healthBg.Position = Vector2.new(boxPosition.X - 6, boxPosition.Y)
+						entry.healthBg.Size = Vector2.new(3, height)
+
+						entry.healthFg.Visible = esp.Health
+						entry.healthFg.Position = Vector2.new(boxPosition.X - 6, boxPosition.Y + (height - barHeight))
+						entry.healthFg.Size = Vector2.new(3, barHeight)
+						entry.healthFg.Color = Color3.new(1 - ratio, ratio, 0)
+
+						local equipped = character:FindFirstChild("EquippedWep")
+						local weaponName = ""
+						if equipped and equipped:IsA("StringValue") and type(equipped.Value) == "string" then
+							weaponName = equipped.Value
+						end
+						local team = teamLabel(player)
+						local label = weaponName
+						if team ~= "" then
+							label = (weaponName ~= "" and (weaponName .. " | ") or "") .. team
+						end
+						local showWeapon = esp.Weapons and label ~= ""
+
+						entry.name.Visible = esp.Names
+						entry.name.Text = player.Name .. " [" .. math.floor(distance + 0.5) .. "m]"
+						entry.name.Position = Vector2.new(centerX, boxPosition.Y - (showWeapon and 30 or 16))
+						entry.name.Color = color
+
+						entry.weapon.Visible = showWeapon
+						if showWeapon then
+							entry.weapon.Text = label
+							entry.weapon.Position = Vector2.new(centerX, boxPosition.Y - 15)
+							entry.weapon.Color = color
+						end
+
+						entry.tracer.Visible = esp.Tracers
+						entry.tracer.From = Vector2.new(viewport.X * 0.5, viewport.Y)
+						entry.tracer.To = Vector2.new(centerX, boxPosition.Y + height)
+						entry.tracer.Color = color
+
+						if esp.Skeleton then
+							updateSkeleton(entry, character, camera, color)
+						else
+							hideBones(entry)
+						end
+
+						setHighlight(entry, character, esp, color)
+					end
+				end
+
+				if not visible then
+					hideEsp(entry)
+					local onScreen = top.Z > 0 and bottom.Z > 0
+						and top.X >= 0 and top.X <= viewport.X
+						and top.Y >= 0 and top.Y <= viewport.Y
+					if esp.Offscreen and not teamSkip and distance <= esp.MaxDist and not onScreen then
+						updateArrows(entry, camera, viewport, root.Position, color)
+					end
+				else
+					hideArrows(entry)
+				end
+			end
+		end
+	end
+end
+
+-- Hitbox expander ---------------------------------------------------------
+
+local HITBOX_PARTS = {
+	["Game Hitbox"] = { "Hitbox" },
+	["Head"] = { "Head" },
+	["Upper Torso"] = { "UpperTorso" },
+	["Humanoid Root Part"] = { "HumanoidRootPart" },
+	["Head + Torso"] = { "Head", "UpperTorso" },
+}
+
+local function restoreHitboxPart(part)
+	local saved = hitboxSaved[part]
+	if not saved then
+		return
+	end
+	hitboxSaved[part] = nil
+	pcall(function()
+		if part.Parent ~= nil then
+			part.Size = saved.size
+			part.Transparency = saved.transparency
+			part.CanCollide = saved.canCollide
+			part.Massless = saved.massless
+		end
+	end)
+end
+
+local function restoreAllHitbox()
+	for part in pairs(hitboxSaved) do
+		restoreHitboxPart(part)
+	end
+	hitboxActive = false
+end
+
+local function hitboxStep()
+	if not Config.HitboxExpander then
+		if hitboxActive or next(hitboxSaved) ~= nil then
+			restoreAllHitbox()
+		end
+		return
+	end
+
+	hitboxActive = true
+	local scale = math.clamp(tonumber(Config.HitboxSize) or 2, 1, 10)
+	local names = HITBOX_PARTS[Config.HitboxPart] or HITBOX_PARTS.Head
+	local keep = {}
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if isEnemy(player) then
+			local character = player.Character
+			if character and isAlive(character) then
+				for _, name in ipairs(names) do
+					local part = character:FindFirstChild(name)
+					if part and part:IsA("BasePart") then
+						local saved = hitboxSaved[part]
+						if not saved then
+							saved = {
+								size = part.Size,
+								transparency = part.Transparency,
+								canCollide = part.CanCollide,
+								massless = part.Massless,
+							}
+							hitboxSaved[part] = saved
+						end
+						keep[part] = true
+						local targetSize = saved.size * scale
+						if part.Size ~= targetSize then
+							part.Size = targetSize
+						end
+						local wantTransparency = Config.HitboxHidden and 1 or saved.transparency
+						if part.Transparency ~= wantTransparency then
+							part.Transparency = wantTransparency
+						end
+						if part.CanCollide then
+							part.CanCollide = false
+						end
+						if not part.Massless then
+							part.Massless = true
+						end
+					end
+				end
+			end
+		end
+	end
+
+	for part in pairs(hitboxSaved) do
+		if not keep[part] then
+			restoreHitboxPart(part)
+		end
+	end
+end
+
+-- Weapon tools (infinite ammo, fast shoot, fast swing) -------------------
+
+local cachedWeaponsFolder = nil
+local cachedWeapons = nil
+local fireRateOriginal = {}
+
+local function buildWeaponCache(weaponsFolder)
+	local cache = {}
+	if not weaponsFolder then
+		return cache
+	end
+	for _, folder in ipairs(weaponsFolder:GetChildren()) do
+		if folder:IsA("Folder") then
+			local tags = folder:FindFirstChild("Tags")
+			local wtype = tags and tags:FindFirstChild("WeaponType")
+			local kind = wtype and tostring(wtype.Value) or ""
+			local typeItem = folder:FindFirstChild("Type")
+			local isMelee = kind == "Melee" or (typeItem and tostring(typeItem.Value) == "Knife")
+			local ammo = folder:FindFirstChild("Ammo")
+			local stored = folder:FindFirstChild("StoredAmmo")
+			local fireRate = folder:FindFirstChild("FireRate")
+			cache[folder] = {
+				isMelee = isMelee,
+				ammo = (ammo and ammo:IsA("ValueBase")) and ammo or nil,
+				stored = (stored and stored:IsA("ValueBase")) and stored or nil,
+				fireRate = (fireRate and fireRate:IsA("ValueBase")) and fireRate or nil,
+			}
+		end
+	end
+	return cache
+end
+
+local function getWeaponCache()
+	local weapons = ReplicatedStorage:FindFirstChild("Weapons")
+	if weapons ~= cachedWeaponsFolder or cachedWeapons == nil then
+		cachedWeaponsFolder = weapons
+		cachedWeapons = buildWeaponCache(weapons)
+	end
+	return cachedWeapons
+end
+
+local function restoreFireRates(wantShoot, wantSwing)
+	for value, entry in pairs(fireRateOriginal) do
+		local keep = (entry.melee and wantSwing) or (not entry.melee and wantShoot)
+		if not keep then
+			fireRateOriginal[value] = nil
+			pcall(function()
+				if value.Parent ~= nil then
+					value.Value = entry.original
+				end
+			end)
+		end
+	end
+end
+
+local function getArsenalState()
+	if xArsenalState ~= nil then
+		return xArsenalState
+	end
+	if type(filtergc) ~= "function" then
+		return nil
+	end
+	local now = os.clock()
+	if now - xArsenalStateCheck < 2 then
+		return nil
+	end
+	xArsenalStateCheck = now
+	local ok, found = pcall(filtergc, "table", { Keys = { "ammocount", "gun", "equipped", "primaryslot" } }, true)
+	if ok and type(found) == "table" then
+		xArsenalState = found
+		return found
+	end
+	return nil
+end
+
+local function getAmmoLabels()
+	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+	local interface = playerGui and playerGui:FindFirstChild("GUI_Interface")
+	local vitals = interface and interface:FindFirstChild("Vitals")
+	local ammoFrame = vitals and vitals:FindFirstChild("Ammo")
+	if not ammoFrame then
+		return nil, nil
+	end
+	local clip = ammoFrame:FindFirstChild("Clip")
+	local reserve = ammoFrame:FindFirstChild("Reserve")
+	return (clip and clip:IsA("TextLabel")) and clip or nil,
+		(reserve and reserve:IsA("TextLabel")) and reserve or nil
+end
+
+	local cosmeticOriginalOwned = nil
+local cosmeticUnlockApplied = false
+local lastLoadoutValues = {}
+local cosmeticSyncInitialized = false
+local cosmeticSourceCache = {}
+local cachedPlayerData = nil
+
+local COSMETIC_CATEGORIES = { "Skins", "Melees", "Announcers", "KillEffects", "Themes", "Cards", "Emotes", "WeaponSkins", "Kits" }
+
+local COSMETIC_SOURCE_CATEGORY = {
+	Skin = "Skins",
+	Melee = "Melees",
+	Announcer = "Announcers",
+	KillEffect = "KillEffects",
+	Card = "Cards",
+	Theme = "Themes",
+	WeaponSkins = "WeaponSkins",
+}
+
+local COSMETIC_LOCKER_FIELDS = {
+	{ loadout = "Skin", data = "Skin" },
+	{ loadout = "Melee", data = "Melee" },
+	{ loadout = "Announcer", data = "Announcer" },
+	{ loadout = "KillEffect", data = "KillEffect" },
+	{ loadout = "Card", data = "Card" },
+	{ loadout = "Theme", data = "Theme" },
+}
+
+local function getArsenalPlayerData()
+	if cachedPlayerData and type(cachedPlayerData.Data) == "table" then
+		return cachedPlayerData
+	end
+	local ok, module = pcall(function()
+		return require(game:GetService("ReplicatedFirst").Client.Utility.PlayerData)
+	end)
+	if ok and type(module) == "table" and type(module.Data) == "table" then
+		cachedPlayerData = module
+		return module
+	end
+	return nil
+end
+
+local function getCosmeticSources(category)
+	local cached = cosmeticSourceCache[category]
+	if cached then
+		return cached
+	end
+	local names = {}
+	local itemData = ReplicatedStorage:FindFirstChild("ItemData")
+	local images = itemData and itemData:FindFirstChild("Images")
+	local folder = images and images:FindFirstChild(category)
+	if folder then
+		for _, item in ipairs(folder:GetChildren()) do
+			names[item.Name] = true
+		end
+	end
+	if category == "Melees" then
+		local melees = ReplicatedStorage:FindFirstChild("Melees")
+		if melees then
+			for _, item in ipairs(melees:GetChildren()) do
+				names[item.Name] = true
+			end
+		end
+	elseif category == "Skins" then
+		local skins = ReplicatedStorage:FindFirstChild("Skins")
+		if skins then
+			for _, item in ipairs(skins:GetChildren()) do
+				names[item.Name] = true
+			end
+		end
+	elseif category == "Themes" then
+		local themes = itemData and itemData:FindFirstChild("Themes")
+		if themes then
+			for _, item in ipairs(themes:GetChildren()) do
+				names[item.Name] = true
+			end
+		end
+	end
+	cosmeticSourceCache[category] = names
+	return names
+end
+
+local function applySavedCosmetic(pd, field, valueName)
+	if type(valueName) ~= "string" or valueName == "" then
+		return
+	end
+	local category = COSMETIC_SOURCE_CATEGORY[field]
+	if category then
+		local names = getCosmeticSources(category)
+		if not names[valueName] then
+			return
+		end
+	end
+	local loadout = pd.Data.Loadout
+	if type(loadout) ~= "table" then
+		return
+	end
+	if field == "WeaponSkins" then
+		if loadout.WeaponSkins ~= valueName then
+			loadout.WeaponSkins = valueName
+		end
+		return
+	end
+	if loadout[field] ~= valueName then
+		loadout[field] = valueName
+	end
+	local data = LocalPlayer:FindFirstChild("Data")
+	local value = data and data:FindFirstChild(field)
+	if value and value:IsA("StringValue") and value.Value ~= valueName then
+		value.Value = valueName
+	end
+end
+
+local function applyCosmeticUnlock(pd, want)
+	local items = pd.Data.Items
+	if type(items) ~= "table" then
+		return
+	end
+	if want then
+		if not cosmeticUnlockApplied then
+			cosmeticOriginalOwned = {}
+			for _, category in ipairs(COSMETIC_CATEGORIES) do
+				local copy = {}
+				if type(items[category]) == "table" then
+					for name, value in pairs(items[category]) do
+						copy[name] = value
+					end
+				end
+				cosmeticOriginalOwned[category] = copy
+			end
+			cosmeticUnlockApplied = true
+		end
+		for _, category in ipairs(COSMETIC_CATEGORIES) do
+			if type(items[category]) ~= "table" then
+				items[category] = {}
+			end
+			local names = getCosmeticSources(category)
+			for name in pairs(names) do
+				if not items[category][name] then
+					items[category][name] = 1
+				end
+			end
+		end
+	elseif cosmeticUnlockApplied then
+		if cosmeticOriginalOwned then
+			for _, category in ipairs(COSMETIC_CATEGORIES) do
+				local target = items[category]
+				if type(target) ~= "table" then
+					target = {}
+					items[category] = target
+				end
+				for name in pairs(target) do
+					target[name] = nil
+				end
+				for name, value in pairs(cosmeticOriginalOwned[category] or {}) do
+					target[name] = value
+				end
+			end
+		end
+		cosmeticUnlockApplied = false
+		cosmeticOriginalOwned = nil
+	end
+end
+
+local function clearCosmeticSync()
+	for _, field in ipairs(COSMETIC_LOCKER_FIELDS) do
+		lastLoadoutValues[field.loadout] = nil
+	end
+	cosmeticSyncInitialized = false
+end
+
+local function syncLoadoutCosmetics(pd)
+	local loadout = pd.Data.Loadout
+	if type(loadout) ~= "table" then
+		return
+	end
+	if not cosmeticSyncInitialized then
+		cosmeticSyncInitialized = true
+		for _, field in ipairs(COSMETIC_LOCKER_FIELDS) do
+			lastLoadoutValues[field.loadout] = loadout[field.loadout]
+		end
+		return
+	end
+	local data = LocalPlayer:FindFirstChild("Data")
+	for _, field in ipairs(COSMETIC_LOCKER_FIELDS) do
+		local valueName = loadout[field.loadout]
+		if type(valueName) == "string" and valueName ~= lastLoadoutValues[field.loadout] then
+			lastLoadoutValues[field.loadout] = valueName
+			if Config.Cosmetics[field.loadout] ~= valueName then
+				Config.Cosmetics[field.loadout] = valueName
+				scheduleSave()
+			end
+			if data then
+				local value = data:FindFirstChild(field.data)
+				if value and value:IsA("StringValue") then
+					value.Value = valueName
+				end
+			end
+		end
+	end
+end
+
+local function cosmeticsStep()
+	local wantUnlock = Config.UnlockCosmetics == true
+	local pd = getArsenalPlayerData()
+	if not pd then
+		if not wantUnlock and cosmeticUnlockApplied then
+			cosmeticUnlockApplied = false
+		end
+		return
+	end
+	if wantUnlock then
+		applyCosmeticUnlock(pd, true)
+	elseif cosmeticUnlockApplied then
+		applyCosmeticUnlock(pd, false)
+	end
+	syncLoadoutCosmetics(pd)
+	for _, field in ipairs(COSMETIC_SAVED_FIELDS) do
+		local valueName = Config.Cosmetics[field]
+		if type(valueName) == "string" and valueName ~= "" then
+			applySavedCosmetic(pd, field, valueName)
+		end
+	end
+end
+
+local function applyAmmoHud(amount)
+	local clip, reserve = getAmmoLabels()
+	if not clip and not reserve then
+		return
+	end
+	if clip then
+		local text = tostring(amount)
+		if clip.Text ~= text then
+			clip.Text = text
+		end
+	end
+	if reserve then
+		local text = "/" .. tostring(amount)
+		if reserve.Text ~= text then
+			reserve.Text = text
+		end
+	end
+	ammoHudOverridden = true
+end
+
+local function restoreAmmoHud()
+	local state = getArsenalState()
+	if type(state) ~= "table" then
+		return
+	end
+	local clip, reserve = getAmmoLabels()
+	if clip and type(state.ammocount) == "number" then
+		clip.Text = tostring(state.ammocount)
+	end
+	if reserve and type(state.primarystored) == "number" then
+		reserve.Text = "/" .. tostring(state.primarystored)
+	end
+end
+
+local function weaponsStep()
+	local wantAmmo = Config.InfiniteAmmo
+	local wantShoot = Config.FastShoot
+	local wantSwing = Config.FastSwing
+	cosmeticsStep()
+
+	if not wantAmmo and ammoHudOverridden then
+		ammoHudOverridden = false
+		restoreAmmoHud()
+	end
+
+	if not wantAmmo and not wantShoot and not wantSwing then
+		if next(fireRateOriginal) ~= nil then
+			restoreFireRates(false, false)
+		end
+		return
+	end
+
+	local cache = getWeaponCache()
+	local ammoAmount = math.clamp(math.floor(tonumber(Config.AmmoAmount) or 999), 1, 999999)
+	local shootDiv = math.clamp(tonumber(Config.ShootSpeed) or 3, 1, 20)
+	local swingDiv = math.clamp(tonumber(Config.SwingSpeed) or 3, 1, 20)
+
+	if wantAmmo then
+		local state = getArsenalState()
+		if type(state) == "table" then
+			local gun = state.gun
+			local gunIsMelee = false
+			if typeof(gun) == "Instance" then
+				local tags = gun:FindFirstChild("Tags")
+				local wtype = tags and tags:FindFirstChild("WeaponType")
+				local typeItem = gun:FindFirstChild("Type")
+				gunIsMelee = (wtype and tostring(wtype.Value) == "Melee")
+					or (typeItem and tostring(typeItem.Value) == "Knife")
+			end
+			if not gunIsMelee then
+				local mag = 1
+				local reserveMax = 0
+				if typeof(gun) == "Instance" then
+					local ammoItem = gun:FindFirstChild("Ammo")
+					if ammoItem and ammoItem:IsA("ValueBase") then
+						mag = math.clamp(math.floor(tonumber(ammoItem.Value) or 1), 1, 999)
+					end
+					local storedItem = gun:FindFirstChild("StoredAmmo")
+					if storedItem and storedItem:IsA("ValueBase") then
+						reserveMax = math.clamp(math.floor(tonumber(storedItem.Value) or 0), 0, 300)
+					end
+				end
+				if type(state.ammocount) == "number" then
+					if state.ammocount >= 1000 then
+						state.ammocount = 999
+					elseif state.ammocount < mag then
+						state.ammocount = mag
+					end
+				end
+				if type(state.ammo2count) == "number" then
+					if state.ammo2count >= 1000 then
+						state.ammo2count = 999
+					elseif state.ammo2count < mag then
+						state.ammo2count = mag
+					end
+				end
+				if type(state.primarystored) == "number" then
+					if state.primarystored > 300 then
+						state.primarystored = 300
+					elseif state.primarystored < reserveMax then
+						state.primarystored = reserveMax
+					end
+				end
+				if type(state.secondarystored) == "number" then
+					if state.secondarystored > 300 then
+						state.secondarystored = 300
+					elseif state.secondarystored < reserveMax then
+						state.secondarystored = reserveMax
+					end
+				end
+				applyAmmoHud(ammoAmount)
+			end
+		end
+	end
+
+	for _, info in pairs(cache) do
+		local speedUp = info.isMelee and wantSwing or (not info.isMelee and wantShoot)
+		if info.fireRate then
+			local entry = fireRateOriginal[info.fireRate]
+			if speedUp then
+				if entry == nil then
+					local original = tonumber(info.fireRate.Value) or 0
+					if original > 0 then
+						entry = { original = original, melee = info.isMelee }
+						fireRateOriginal[info.fireRate] = entry
+					end
+				end
+				if entry then
+					local target = math.max(0.02, entry.original / (info.isMelee and swingDiv or shootDiv))
+					if math.abs((tonumber(info.fireRate.Value) or 0) - target) > 0.0001 then
+						info.fireRate.Value = target
+					end
+				end
+			end
+		end
+		if wantAmmo and not info.isMelee then
+			if info.ammo and info.ammo.Value > 999 then
+				info.ammo.Value = 999
+			end
+			if info.stored and info.stored.Value > 300 then
+				info.stored.Value = 300
+			end
+		end
+	end
+
+	if next(fireRateOriginal) ~= nil then
+		restoreFireRates(wantShoot, wantSwing)
+	end
+end
+
+-- Overlays (weapon info, match HUD, remote viewer) ------------------------
+
+local MONO_FONT = (Drawing.Fonts and Drawing.Fonts.Monospace) or 0
+
+local function makePanel(maxTexts, font, titleSize, lineSize)
+	local panel = {
+		bg = Drawing.new("Square"),
+		texts = {},
+		titleSize = titleSize or 14,
+		lineSize = lineSize or 12,
+	}
+	panel.bg.Filled = true
+	panel.bg.Color = Color3.fromRGB(10, 11, 14)
+	panel.bg.Transparency = 0.35
+	panel.bg.Visible = false
+
+	for i = 1, maxTexts do
+		local text = Drawing.new("Text")
+		text.Font = font or ESP_FONT
+		text.Size = i == 1 and panel.titleSize or panel.lineSize
+		text.Outline = true
+		text.OutlineColor = Color3.new(0, 0, 0)
+		text.Color = Color3.fromRGB(235, 236, 240)
+		text.Transparency = 1
+		text.Visible = false
+		panel.texts[i] = text
+	end
+	return panel
+end
+
+local function hidePanel(panel)
+	if panel.bg.Visible then
+		panel.bg.Visible = false
+	end
+	for _, text in ipairs(panel.texts) do
+		if text.Visible then
+			text.Visible = false
+		end
+	end
+end
+
+local function drawPanel(panel, x, y, width, title, lines, accent, centered)
+	local info = Config.Info
+	local scale = math.clamp((tonumber(info.OverlayScale) or 100) / 100, 0.5, 2)
+	x = x + (tonumber(info.OverlayOffsetX) or 0)
+	y = y + (tonumber(info.OverlayOffsetY) or 0)
+
+	local lineCount = #lines
+	local lineStep = 16 * scale
+	local height = ((lineCount > 0) and (28 + lineCount * 16 + 8) or 34) * scale
+	local textX = centered and (x + width * scale * 0.5) or (x + 10 * scale)
+
+	panel.bg.Position = Vector2.new(x, y)
+	panel.bg.Size = Vector2.new(width * scale, height)
+	panel.bg.Visible = true
+
+	local titleObj = panel.texts[1]
+	titleObj.Text = title
+	titleObj.Color = accent
+	titleObj.Size = math.max(8, math.floor(panel.titleSize * scale + 0.5))
+	titleObj.Center = centered == true
+	titleObj.Position = Vector2.new(textX, y + 6 * scale)
+	titleObj.Visible = true
+
+	for i = 1, lineCount do
+		local textObj = panel.texts[i + 1]
+		if textObj then
+			textObj.Text = lines[i]
+			textObj.Color = Color3.fromRGB(235, 236, 240)
+			textObj.Size = math.max(8, math.floor(panel.lineSize * scale + 0.5))
+			textObj.Center = centered == true
+			textObj.Position = Vector2.new(textX, y + 26 * scale + (i - 1) * lineStep)
+			textObj.Visible = true
+		end
+	end
+
+	for i = lineCount + 2, #panel.texts do
+		if panel.texts[i].Visible then
+			panel.texts[i].Visible = false
+		end
+	end
+end
+
+local weaponPanel = makePanel(4, ESP_FONT, 14, 12)
+local matchPanel = makePanel(4, ESP_FONT, 14, 13)
+local remotePanel = makePanel(21, MONO_FONT, 13, 11)
+local serverPanel = makePanel(3, ESP_FONT, 13, 12)
+local playerPanel = makePanel(13, ESP_FONT, 13, 12)
+
+local function numberText(value)
+	if value == math.floor(value) then
+		return tostring(math.floor(value))
+	end
+	local text = string.format("%.2f", value)
+	text = text:gsub("0+$", ""):gsub("%.$", "")
+	return text
+end
+
+local function valueNumber(folder, name, default)
+	if not folder then
+		return default
+	end
+	local item = folder:FindFirstChild(name)
+	if item and item:IsA("ValueBase") then
+		local v = tonumber(item.Value)
+		if v ~= nil then
+			return v
+		end
+	end
+	return default
+end
+
+local function updateWeaponPanel()
+	if not Config.Info.WeaponInfo then
+		hidePanel(weaponPanel)
+		return
+	end
+
+	local character = LocalPlayer.Character
+	local equipped = character and character:FindFirstChild("EquippedWep")
+	local weaponName = ""
+	if equipped and equipped:IsA("StringValue") and type(equipped.Value) == "string" then
+		weaponName = equipped.Value
+	end
+
+	local title = "No weapon equipped"
+	local lines = {}
+
+	if weaponName ~= "" then
+		local weapons = ReplicatedStorage:FindFirstChild("Weapons")
+		local folder = weapons and weapons:FindFirstChild(weaponName)
+		title = weaponName
+		if folder then
+			local tagFolder = folder:FindFirstChild("Tags")
+			local weaponType = tagFolder and tagFolder:FindFirstChild("WeaponType")
+			local fireRate = valueNumber(folder, "FireRate", 0)
+			local rpm = fireRate > 0 and math.floor(60 / fireRate + 0.5) or 0
+			local dmg = valueNumber(folder, "DMG", 0)
+			local bullets = valueNumber(folder, "Bullets", 1)
+			local range = valueNumber(folder, "Range", 0)
+			local ammo = valueNumber(folder, "Ammo", 0)
+			local reserve = valueNumber(folder, "StoredAmmo", 0)
+			local reload = valueNumber(folder, "ReloadTime", 0)
+			local falloff = valueNumber(folder, "Falloff", 0)
+			local rampup = valueNumber(folder, "Rampup", 1)
+			local autoItem = folder:FindFirstChild("Auto")
+			local isAuto = autoItem and autoItem:IsA("ValueBase") and autoItem.Value == true
+			local kind = weaponType and tostring(weaponType.Value) or "Unknown"
+
+			title = weaponName .. "  [" .. kind .. "]"
+			lines = {
+				string.format(
+					"DMG %s | RPM %s | Bullets %s | Range %s",
+					numberText(dmg), rpm, numberText(bullets), numberText(range)
+				),
+				string.format(
+					"Ammo %s | Reserve %s | Reload %ss",
+					numberText(ammo), numberText(reserve), numberText(reload)
+				),
+				string.format(
+					"Falloff %s%% | Rampup +%s%% | Auto: %s",
+					math.floor(falloff * 100 + 0.5),
+					math.floor((rampup - 1) * 100 + 0.5),
+					isAuto and "yes" or "no"
+				),
+			}
+		else
+			lines = { "Stats not found for this weapon" }
+		end
+	end
+
+	local lineCount = #lines
+	local height = (lineCount > 0) and (28 + lineCount * 16 + 8) or 34
+	local viewport = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	local x = 12
+	local y = math.clamp(viewport.Y - height - 12, 48, math.max(48, viewport.Y - height - 12))
+	drawPanel(weaponPanel, x, y, 380, title, lines, currentAccent, false)
+end
+
+local function formatSession(seconds)
+	seconds = math.max(0, math.floor(seconds))
+	local hours = math.floor(seconds / 3600)
+	local minutes = math.floor((seconds % 3600) / 60)
+	local secs = seconds % 60
+	if hours > 0 then
+		return string.format("%d:%02d:%02d", hours, minutes, secs)
+	end
+	return string.format("%02d:%02d", minutes, secs)
+end
+
+local function getPing()
+	local ok, value = pcall(function()
+		return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	if ok and type(value) == "number" then
+		return tostring(math.floor(value + 0.5)) .. " ms"
+	end
+	return "--"
+end
+
+local function updateServerBar(fpsValue)
+	if not Config.Info.ServerBar then
+		hidePanel(serverPanel)
+		return
+	end
+	local wkspc = ReplicatedStorage:FindFirstChild("wkspc")
+	local location = "Unknown"
+	if wkspc and wkspc:FindFirstChild("Location") then
+		location = tostring(wkspc.Location.Value)
+	end
+	local lines = {
+		"FPS " .. tostring(fpsValue) .. " | Ping " .. getPing() .. " | " .. location,
+		"Session " .. formatSession(os.time() - sessionStart),
+	}
+	local viewport = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	local width = 340
+	local height = (28 + #lines * 16 + 8)
+	drawPanel(serverPanel, viewport.X - width - 12, viewport.Y - height - 12, width, "Server", lines, currentAccent, false)
+end
+
+local function updatePlayerListPanel()
+	if not Config.Info.PlayerList then
+		hidePanel(playerPanel)
+		return
+	end
+	local camera = Workspace.CurrentCamera
+	local localRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local origin = localRoot and localRoot.Position or (camera and camera.CFrame.Position) or Vector3.new()
+
+	local list = {}
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer then
+			local character = player.Character
+			local root = character and (character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Head"))
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local dist = root and (root.Position - origin).Magnitude or math.huge
+			local alive = humanoid ~= nil and humanoid.Health > 0
+			local hp = 0
+			if humanoid then
+				hp = math.floor(math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1) * 100 + 0.5)
+			end
+			local team = "None"
+			if player.Team then
+				local raw = tostring(player.Team.Name)
+				team = TEAM_NAMES[raw] or raw
+			end
+			table.insert(list, {
+				name = player.Name,
+				distance = dist,
+				team = team,
+				hp = hp,
+				alive = alive,
+			})
+		end
+	end
+
+	table.sort(list, function(a, b)
+		return a.distance < b.distance
+	end)
+
+	local maxLines = math.clamp(math.floor(tonumber(Config.Info.PlayerListSize) or 6), 3, 12)
+	local lines = {}
+	for i = 1, math.min(#list, maxLines) do
+		local item = list[i]
+		local name = item.name
+		if #name > 16 then
+			name = name:sub(1, 15) .. ".."
+		end
+		local distText = item.distance == math.huge and "?" or (tostring(math.floor(item.distance + 0.5)) .. "m")
+		local state = item.alive and (tostring(item.hp) .. " hp") or "dead"
+		lines[i] = name .. " | " .. distText .. " | " .. item.team .. " | " .. state
+	end
+	if #lines == 0 then
+		lines[1] = "No other players"
+	end
+
+	drawPanel(playerPanel, 12, 140, 300, "Players (" .. #list .. ")", lines, currentAccent, false)
+end
+
+local function updateMatchHud()
+	local showHud = Config.Info.MatchHud
+	local showEnemies = Config.Esp.EnemyCount
+	if not showHud and not showEnemies then
+		hidePanel(matchPanel)
+		return
+	end
+
+	local wkspc = ReplicatedStorage:FindFirstChild("wkspc")
+	local title = "Arsenal"
+	local timeText = "Waiting for round"
+	local scoreText = ""
+
+	if showHud and wkspc then
+		local gametype = wkspc:FindFirstChild("gametype")
+		local status = wkspc:FindFirstChild("Status")
+		local mapName = ""
+		if status and status:FindFirstChild("MapName") then
+			mapName = tostring(status.MapName.Value)
+		elseif wkspc:FindFirstChild("lastmap") then
+			mapName = tostring(wkspc.lastmap.Value)
+		end
+		local gameMode = gametype and tostring(gametype.Value) or ""
+		title = (gameMode ~= "" and gameMode or "Arsenal")
+			.. (mapName ~= "" and ("  |  " .. mapName) or "")
+
+		local roundOver = status and status:FindFirstChild("RoundOver") and status.RoundOver.Value == true
+		local timerItem = status and status:FindFirstChild("Timer")
+		local timerValue = timerItem and tonumber(timerItem.Value) or 0
+
+		if roundOver then
+			timeText = "Round over"
+		elseif timerValue and timerValue > 0 then
+			local seconds = math.max(0, math.floor(timerValue + 0.5))
+			timeText = string.format("Time %02d:%02d", math.floor(seconds / 60), seconds % 60)
+		else
+			timeText = "Waiting for round"
+		end
+
+		local scores = wkspc:FindFirstChild("TeamScores")
+		if scores then
+			local red = scores:FindFirstChild("TRC")
+			local blue = scores:FindFirstChild("TBC")
+			if red and blue then
+				scoreText = "Red " .. tostring(red.Value) .. "   -   Blue " .. tostring(blue.Value)
+			end
+		end
+	end
+
+	local lines = {}
+	if showHud then
+		table.insert(lines, timeText)
+		if scoreText ~= "" then
+			table.insert(lines, scoreText)
+		end
+	end
+
+	if showEnemies then
+		local enemyCount = 0
+		local nearest = math.huge
+		local camera = Workspace.CurrentCamera
+		local localRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		local origin = localRoot and localRoot.Position or (camera and camera.CFrame.Position) or Vector3.new()
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LocalPlayer then
+				local character = player.Character
+				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+				if character and humanoid and humanoid.Health > 0 then
+					local teamSkip = Config.Esp.TeamCheck
+						and LocalPlayer.Team ~= nil
+						and player.Team ~= nil
+						and LocalPlayer.Team == player.Team
+					if not teamSkip then
+						enemyCount = enemyCount + 1
+						local root = character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Head")
+						if root then
+							local dist = (root.Position - origin).Magnitude
+							if dist < nearest then
+								nearest = dist
+							end
+						end
+					end
+				end
+			end
+		end
+		local enemyLine = "Enemies " .. enemyCount
+		if enemyCount > 0 and nearest < math.huge then
+			enemyLine = enemyLine .. " | Nearest " .. math.floor(nearest + 0.5) .. "m"
+		end
+		table.insert(lines, enemyLine)
+		if not showHud then
+			title = "Enemies"
+		end
+	end
+
+	local viewport = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	drawPanel(matchPanel, viewport.X * 0.5 - 150, 48, 300, title, lines, currentAccent, true)
+end
+
+local function formatValue(value, depth)
+	local kind = typeof(value)
+	if value == nil then
+		return "nil"
+	elseif kind == "string" then
+		local clean = value:gsub("[\r\n]+", " ")
+		if #clean > 32 then
+			clean = clean:sub(1, 32) .. "..."
+		end
+		return "\"" .. clean .. "\""
+	elseif kind == "number" then
+		if value == math.floor(value) then
+			return tostring(value)
+		end
+		return string.format("%.2f", value)
+	elseif kind == "boolean" then
+		return tostring(value)
+	elseif kind == "Instance" then
+		local ok, name = pcall(function()
+			return value.Name
+		end)
+		return ok and tostring(name) or "Instance"
+	elseif kind == "Vector3" then
+		return string.format("(%.1f, %.1f, %.1f)", value.X, value.Y, value.Z)
+	elseif kind == "Vector2" then
+		return string.format("(%.1f, %.1f)", value.X, value.Y)
+	elseif kind == "Color3" then
+		return string.format("#%02X%02X%02X",
+			math.floor(value.R * 255 + 0.5),
+			math.floor(value.G * 255 + 0.5),
+			math.floor(value.B * 255 + 0.5)
+		)
+	elseif kind == "EnumItem" then
+		return tostring(value)
+	elseif kind == "table" then
+		if depth < 2 then
+			local parts = {}
+			local count = 0
+			for key, item in pairs(value) do
+				count = count + 1
+				if count > 4 then
+					parts[#parts + 1] = "..."
+					break
+				end
+				parts[#parts + 1] = tostring(key) .. "=" .. formatValue(item, depth + 1)
+			end
+			return "{" .. table.concat(parts, ", ") .. "}"
+		end
+		return "{...}"
+	end
+	return kind
+end
+
+local function recordRemoteCall(remote, args, argCount)
+	local parts = {}
+	local shown = math.min(argCount or #args, 4)
+	for i = 1, shown do
+		parts[i] = formatValue(args[i], 0)
+	end
+	if (argCount or #args) > shown then
+		table.insert(parts, "...")
+	end
+	local okName, remoteName = pcall(function()
+		return remote.Name
+	end)
+	local text = string.format(
+		"[%5.1fs] %s(%s)",
+		os.clock() - scriptStarted,
+		okName and tostring(remoteName) or "Remote",
+		table.concat(parts, ", ")
+	)
+	table.insert(remoteLog, 1, text)
+	while #remoteLog > 60 do
+		table.remove(remoteLog)
+	end
+end
+
+do
+	local oldNamecall = nil
+	local remoteBusy = false
+	if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
+		remoteHookOk = pcall(function()
+			oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+				local method = getnamecallmethod()
+				if method == "GetRenderCFrame" and silentIndexOk and (Config.SilentAim or Config.Ragebot) then
+					local camera = Workspace.CurrentCamera
+					if self == camera and not spoofBlockedSource(debug.info(2, "s")) then
+						local cf = resolveSilentAim(camera)
+						if cf ~= nil then
+							return cf
+						end
+					end
+				end
+				if not remoteBusy and Config.Info.RemoteViewer
+					and (method == "FireServer" or method == "InvokeServer")
+					and typeof(self) == "Instance" then
+					remoteBusy = true
+					local okCheck, isRemote = pcall(function()
+						return self:IsA("RemoteEvent") or self:IsA("RemoteFunction")
+					end)
+					if okCheck and isRemote then
+						local args = { ... }
+						local argCount = select("#", ...)
+						pcall(recordRemoteCall, self, args, argCount)
+					end
+					remoteBusy = false
+				end
+				return oldNamecall(self, ...)
+			end)
+		end)
+	end
+	oldNamecallRef = oldNamecall
+end
+
+do
+	local oldIndex = nil
+	if type(hookmetamethod) == "function" then
+		silentIndexOk = pcall(function()
+			oldIndex = hookmetamethod(game, "__index", function(self, key)
+				if (key == "CFrame" or key == "CoordinateFrame") and silentIndexOk and (Config.SilentAim or Config.Ragebot) then
+					local camera = Workspace.CurrentCamera
+					if self == camera and not spoofBlockedSource(debug.info(2, "s")) then
+						local cf = resolveSilentAim(camera)
+						if cf ~= nil then
+							return cf
+						end
+					end
+				end
+				return oldIndex(self, key)
+			end)
+		end)
+	end
+	oldIndexRef = oldIndex
+end
+
+local function updateRemotePanel()
+	if not Config.Info.RemoteViewer then
+		hidePanel(remotePanel)
+		return
+	end
+
+	local maxLines = math.clamp(math.floor(tonumber(Config.Info.RemoteLines) or 10), 3, 20)
+	local lines = {}
+	for i = 1, math.min(#remoteLog, maxLines) do
+		lines[i] = remoteLog[i]
+	end
+	if #lines == 0 then
+		lines[1] = "No remote calls yet"
+	end
+
+	local viewport = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	local width = 460
+	drawPanel(remotePanel, viewport.X - width - 12, 48, width, "Remote Log (" .. #remoteLog .. ")", lines, currentAccent, false)
+end
+
+local overlayTimer = 0
+local fpsFrames = 0
+local fpsAccum = 0
+local fpsValue = 0
+
+local function overlayStep(delta)
+	local dt = delta or 0
+	fpsFrames = fpsFrames + 1
+	fpsAccum = fpsAccum + dt
+	if fpsAccum >= 0.5 then
+		fpsValue = math.floor(fpsFrames / fpsAccum + 0.5)
+		fpsFrames = 0
+		fpsAccum = 0
+	end
+
+	overlayTimer = overlayTimer + dt
+	if overlayTimer < 0.1 then
+		return
+	end
+	overlayTimer = 0
+	updateWeaponPanel()
+	updateMatchHud()
+	updateRemotePanel()
+	updateServerBar(fpsValue)
+	updatePlayerListPanel()
+end
+
+-- Hotkeys -----------------------------------------------------------------
+
+local function sendKey(keyCode)
+	if typeof(keyCode) ~= "EnumItem" or keyCode == Enum.KeyCode.Unknown then
+		return
+	end
+	local vk = keyCode.Value
+	pcall(function()
+		if type(keypress) == "function" and type(keyrelease) == "function" then
+			keypress(vk)
+			task.delay(0.05, function()
+				pcall(keyrelease, vk)
+			end)
+		end
+	end)
+end
+
+connect(UserInputService.InputBegan, function(input, gameProcessed)
+	if gameProcessed then
+		return
+	end
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return
+	end
+	if input.KeyCode ~= Config.AimKey then
+		return
+	end
+	keyHeld = true
+	if Config.Mode == "Toggle" then
+		toggledOn = not toggledOn
+		Window:Notify("Aimbot", toggledOn and "Locked on" or "Released", 1.5)
+	end
+end)
+
+connect(UserInputService.InputEnded, function(input)
+	if input.KeyCode == Config.AimKey then
+		keyHeld = false
+	end
+end)
+
+connect(UserInputService.InputBegan, function(input, gameProcessed)
+	if gameProcessed then
+		return
+	end
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return
+	end
+
+	local key = input.KeyCode
+	local hk = Config.Hotkeys
+
+	if key == hk.ToggleESP and espToggleHandle then
+		local newState = not espToggleHandle.Get()
+		espToggleHandle.Set(newState)
+		Window:Notify("ESP", newState and "ESP enabled" or "ESP disabled", 1.5)
+	elseif key == hk.ToggleAim and aimToggleHandle then
+		local newState = not aimToggleHandle.Get()
+		aimToggleHandle.Set(newState)
+		Window:Notify("Aimbot", newState and "Aimbot enabled" or "Aimbot disabled", 1.5)
+	elseif key == hk.Reload then
+		if key ~= Enum.KeyCode.R then
+			sendKey(Enum.KeyCode.R)
+		end
+	elseif key == hk.Slot1 then
+		if key ~= Enum.KeyCode.One then
+			sendKey(Enum.KeyCode.One)
+		end
+	elseif key == hk.Slot2 then
+		if key ~= Enum.KeyCode.Two then
+			sendKey(Enum.KeyCode.Two)
+		end
+	elseif key == hk.Slot3 then
+		if key ~= Enum.KeyCode.Three then
+			sendKey(Enum.KeyCode.Three)
+		end
+	end
+end)
+
+connect(RunService.Heartbeat, rageOrbitHeartbeatStep)
+RunService:BindToRenderStep(RAGE_ORBIT_RENDER_NAME, Enum.RenderPriority.First.Value, restoreRageOrbitReal)
+connect(RunService.Stepped, restoreRageOrbitReal)
+
+connect(RunService.RenderStepped, step)
+connect(RunService.RenderStepped, espStep)
+connect(RunService.RenderStepped, hitboxStep)
+connect(RunService.RenderStepped, weaponsStep)
+connect(RunService.RenderStepped, overlayStep)
+connect(Players.PlayerRemoving, destroyEsp)
+
+-- Teardown ----------------------------------------------------------------
+
+function teardown()
+	if tornDown then
+		return
+	end
+
+	writeStored()
+	tornDown = true
+
+	setFiring(false)
+	stopRageOrbit()
+	pcall(function()
+		RunService:UnbindFromRenderStep(RAGE_ORBIT_RENDER_NAME)
+	end)
+	restoreAllHitbox()
+	restoreFireRates(false, false)
+	if ammoHudOverridden then
+		ammoHudOverridden = false
+		restoreAmmoHud()
+	end
+	if cosmeticUnlockApplied then
+		local pd = getArsenalPlayerData()
+		if pd then
+			applyCosmeticUnlock(pd, false)
+		end
+	end
+	clearCosmeticSync()
+	silentCFrame = nil
+	silentCamera = nil
+	silentFrame = -1
+	ragePos = nil
+	rageNextClick = 0
+	xArsenalState = nil
+
+	for _, connection in ipairs(connections) do
+		pcall(function()
+			connection:Disconnect()
+		end)
+	end
+
+	if fovCircle then
+		pcall(function()
+			fovCircle:Remove()
+		end)
+		fovCircle = nil
+	end
+
+	if fovDot then
+		pcall(function()
+			fovDot:Remove()
+		end)
+		fovDot = nil
+	end
+
+	for _, panel in ipairs({ weaponPanel, matchPanel, remotePanel, serverPanel, playerPanel }) do
+		hidePanel(panel)
+		pcall(function()
+			panel.bg:Remove()
+		end)
+		for _, text in ipairs(panel.texts) do
+			pcall(function()
+				text:Remove()
+			end)
+		end
+	end
+
+	destroyAllEsp()
+
+	if remoteHookOk and type(hookmetamethod) == "function" and type(oldNamecallRef) == "function" then
+		pcall(function()
+			hookmetamethod(game, "__namecall", oldNamecallRef)
+		end)
+	end
+	oldNamecallRef = nil
+
+	if silentIndexOk and type(hookmetamethod) == "function" and type(oldIndexRef) == "function" then
+		pcall(function()
+			hookmetamethod(game, "__index", oldIndexRef)
+		end)
+	end
+	silentIndexOk = false
+	oldIndexRef = nil
+
+	if type(getgenv) == "function" then
+		pcall(function()
+			if xenoxApi ~= nil and getgenv().XENOX == xenoxApi then
+				getgenv().XENOX = nil
+			end
+		end)
+	end
+end
+
+-- Public handle for other scripts / console ----------------------------------
+
+xenoxApi = {
+	Config = Config,
+	saveConfig = function()
+		return writeStored()
+	end,
+	setOption = function(fullKey, value)
+		local entry = registry[fullKey]
+		if not entry then
+			return false
+		end
+		if entry.setUI then
+			pcall(entry.setUI, value)
+		end
+		if entry.apply then
+			pcall(entry.apply, value)
+		end
+		writeStored()
+		return true
+	end,
+	saveProfile = saveProfile,
+	loadProfile = loadProfile,
+	deleteProfile = deleteProfile,
+	listProfiles = listProfiles,
+	resetSettings = resetSettings,
+	exportProfileCode = exportProfileCode,
+	importProfileCode = importProfileCode,
+	remoteLog = remoteLog,
+	clearRemoteLog = function()
+		remoteLog = {}
+	end,
+	remoteHookInstalled = function()
+		return remoteHookOk
+	end,
+	pressKey = sendKey,
+}
+
+if type(getgenv) == "function" then
+	pcall(function()
+		getgenv().XENOX = xdoes enoxApi
+	end)
+end
+
+if type(STATE) == "table" and type(STATE.onCleanup) == "function" then
+	STATE.onCleanup(teardown)
+end
+
+-- Restore saved options after the library has applied its own defaults.
+loadStored()
+task.defer(loadStored)
+
+task.defer(function()
+	Window:Notify("XENOX", "Aimbot ready - RightControl for menu", 3)
+	if not fsOk then
+		Window:Notify("XENOX", "This executor cannot save settings", 4)
+	end
+end)
