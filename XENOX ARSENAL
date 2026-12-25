@@ -24,7 +24,7 @@ local Stats = game:GetService("Stats")
 
 local LocalPlayer = Players.LocalPlayer
 
--- Library -----------------------------------------------------------------
+-- Library ------------------------------------3-----------------------------
 
 local LIB_URL = "https://raw.githubusercontent.com/aaaaaaaaaaaaaaaaaaaaer/XENOX-V2/refs/heads/main/LibraryV2.lua"
 local loaded, Library = pcall(function()
@@ -54,6 +54,8 @@ local Config = {
 	SilentAim = false,
 	SilentFOV = 150,
 	Ragebot = false,
+	RagebotKey = Enum.KeyCode.X,
+	RagebotMode = "Hold", -- Hold | Toggle | Always
 	RageFireRate = 12,
 	Triggerbot = false,
 	TriggerRadius = 10,
@@ -113,6 +115,7 @@ local Config = {
 		Slot3 = Enum.KeyCode.Three,
 		ToggleAim = Enum.KeyCode.F2,
 		ToggleESP = Enum.KeyCode.F1,
+		ToggleRagebot = Enum.KeyCode.F3,
 	},
 }
 
@@ -124,6 +127,8 @@ local PART_ALIASES = {
 
 local keyHeld = false
 local toggledOn = false
+rageKeyHeld = false
+rageToggledOn = false
 local firing = false
 local statusText = ""
 local tornDown = false
@@ -135,6 +140,7 @@ local fovDot = nil
 local teardown = nil
 local espCache = {}
 local aimToggleHandle = nil
+local rageToggleHandle = nil
 local espToggleHandle = nil
 local currentAccent = DEFAULT_ACCENT
 local Window = nil
@@ -887,12 +893,21 @@ addSlider(AimTab, "Silent FOV", 10, 500, 150, function(value)
 	Config.SilentFOV = value
 end, "Radius in pixels around the crosshair that Silent Aim uses")
 
-addToggle(AimTab, "Ragebot", false, function(state)
+rageToggleHandle = addToggle(AimTab, "Ragebot", false, function(state)
 	Config.Ragebot = state
 	if state and not silentIndexOk then
 		notify("Ragebot", "This executor cannot hook the camera", 3)
 	end
 end, "Silent aim + triggerbot with no FOV limit. Fires at any enemy you can see")
+
+addKeybind(AimTab, "Ragebot Key", "X", function(key)
+	Config.RagebotKey = key
+end, "The key the ragebot reacts to")
+
+addDropdown(AimTab, "Ragebot Mode", { "Hold", "Toggle", "Always" }, function(value)
+	Config.RagebotMode = value
+	rageToggledOn = false
+end, "Hold: rage while the key is down - Toggle: press the key to flip - Always: ignore the key")
 
 addSlider(AimTab, "Rage Fire Rate", 1, 30, 12, function(value)
 	Config.RageFireRate = value
@@ -1158,6 +1173,10 @@ end, "Press to switch the aimbot on or off")
 addKeybind(HotkeyTab, "Toggle ESP", "F1", function(key)
 	Config.Hotkeys.ToggleESP = key
 end, "Press to switch the ESP on or off")
+
+addKeybind(HotkeyTab, "Toggle Ragebot", "F3", function(key)
+	Config.Hotkeys.ToggleRagebot = key
+end, "Press to switch the Ragebot on or off")
 
 local SettingsTab = Window:AddTab("Settings")
 tabScopes[SettingsTab] = "settings"
@@ -1458,6 +1477,19 @@ local function isAiming()
 	return keyHeld
 end
 
+function isRaging()
+	if not Config.Ragebot then
+		return false
+	end
+	if Config.RagebotMode == "Always" then
+		return true
+	end
+	if Config.RagebotMode == "Toggle" then
+		return rageToggledOn
+	end
+	return rageKeyHeld
+end
+
 local function setFiring(state)
 	state = state == true
 	if state == firing then
@@ -1611,7 +1643,7 @@ local function step()
 	end
 
 	local rageTarget = nil
-	if Config.Ragebot and localAlive() then
+	if isRaging() and localAlive() then
 		rageTarget = findTarget(camera, 0, true, true, true)
 	end
 	ragePos = nil
@@ -3248,6 +3280,29 @@ connect(UserInputService.InputBegan, function(input, gameProcessed)
 	if input.UserInputType ~= Enum.UserInputType.Keyboard then
 		return
 	end
+	if input.KeyCode ~= Config.RagebotKey then
+		return
+	end
+	rageKeyHeld = true
+	if Config.RagebotMode == "Toggle" then
+		rageToggledOn = not rageToggledOn
+		Window:Notify("Ragebot", rageToggledOn and "Locked on" or "Released", 1.5)
+	end
+end)
+
+connect(UserInputService.InputEnded, function(input)
+	if input.KeyCode == Config.RagebotKey then
+		rageKeyHeld = false
+	end
+end)
+
+connect(UserInputService.InputBegan, function(input, gameProcessed)
+	if gameProcessed then
+		return
+	end
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return
+	end
 
 	local key = input.KeyCode
 	local hk = Config.Hotkeys
@@ -3256,6 +3311,10 @@ connect(UserInputService.InputBegan, function(input, gameProcessed)
 		local newState = not espToggleHandle.Get()
 		espToggleHandle.Set(newState)
 		Window:Notify("ESP", newState and "ESP enabled" or "ESP disabled", 1.5)
+	elseif key == hk.ToggleRagebot and rageToggleHandle then
+		local newState = not rageToggleHandle.Get()
+		rageToggleHandle.Set(newState)
+		Window:Notify("Ragebot", newState and "Ragebot enabled" or "Ragebot disabled", 1.5)
 	elseif key == hk.ToggleAim and aimToggleHandle then
 		local newState = not aimToggleHandle.Get()
 		aimToggleHandle.Set(newState)
