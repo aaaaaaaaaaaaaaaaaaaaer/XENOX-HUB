@@ -1298,11 +1298,32 @@ local function resolvePart(character)
 	return character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Head")
 end
 
+-- Free For All: every player is on the same Team, but everyone can hurt
+-- everyone. The game marks it with the wkspc.FFA value. Team checks must
+-- be off in this mode or nobody counts as an enemy.
+function isFFAMode()
+	local ok, wkspc = pcall(function()
+		return ReplicatedStorage:FindFirstChild("wkspc")
+	end)
+	if not ok or not wkspc then
+		return false
+	end
+	local ffa = wkspc:FindFirstChild("FFA")
+	if ffa and ffa.Value == true then
+		return true
+	end
+	local gametype = wkspc:FindFirstChild("gametype")
+	if gametype and string.find(string.upper(tostring(gametype.Value)), "FFA", 1, true) then
+		return true
+	end
+	return false
+end
+
 local function isEnemy(player)
 	if player == LocalPlayer then
 		return false
 	end
-	if Config.TeamCheck and LocalPlayer.Team and player.Team and LocalPlayer.Team == player.Team then
+	if Config.TeamCheck and not isFFAMode() and LocalPlayer.Team and player.Team and LocalPlayer.Team == player.Team then
 		return false
 	end
 	return true
@@ -1381,7 +1402,7 @@ function findRageTarget(camera)
 	local bestDist = math.huge
 
 	for _, player in ipairs(Players:GetPlayers()) do
-		local sameTeam = LocalPlayer.Team ~= nil and player.Team ~= nil and LocalPlayer.Team == player.Team
+		local sameTeam = not isFFAMode() and LocalPlayer.Team ~= nil and player.Team ~= nil and LocalPlayer.Team == player.Team
 		if player ~= LocalPlayer and not sameTeam then
 			local character = player.Character
 			if character and isAlive(character) then
@@ -2204,6 +2225,7 @@ local function espStep()
 				end
 
 				local teamSkip = esp.TeamCheck
+					and not isFFAMode()
 					and LocalPlayer.Team ~= nil
 					and player.Team ~= nil
 					and LocalPlayer.Team == player.Team
@@ -2918,6 +2940,61 @@ local function weaponsStep()
 	end
 end
 
+-- Auto-hold clicks: while Make All Guns Automatic is on and you hold your
+-- left mouse button, re-click at the weapon's fire rate. This makes snipers
+-- and other semi-auto guns keep shooting like an automatic gun.
+AUTO_HOLD_ACTIVE = false
+AUTO_HOLD_NEXT = 0
+
+function autoHoldStep()
+	if tornDown or not Config.MakeAllAuto then
+		AUTO_HOLD_ACTIVE = false
+		return
+	end
+	if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+		AUTO_HOLD_ACTIVE = false
+		return
+	end
+	if isRaging() or pointerOverGui() or (Config.NoWeaponAnims and isInspecting()) then
+		AUTO_HOLD_ACTIVE = false
+		return
+	end
+	local ok, state = pcall(function()
+		return require(game:GetService("ReplicatedFirst").Client.Utility.State)
+	end)
+	if not ok or type(state) ~= "table" then
+		AUTO_HOLD_ACTIVE = false
+		return
+	end
+	local gun = state.gun
+	local equipped = state.equipped
+	if typeof(gun) ~= "Instance" or (equipped ~= "primary" and equipped ~= "secondary") then
+		AUTO_HOLD_ACTIVE = false
+		return
+	end
+	if gun:FindFirstChild("Melee") then
+		AUTO_HOLD_ACTIVE = false
+		return
+	end
+	if state.mode ~= "automatic" then
+		state.mode = "automatic"
+	end
+	local fireRate = gun:FindFirstChild("FireRate")
+	local rate = fireRate and tonumber(fireRate.Value) or 0.2
+	local interval = math.clamp(rate, 0.04, 5)
+	local now = os.clock()
+	if not AUTO_HOLD_ACTIVE then
+		AUTO_HOLD_ACTIVE = true
+		AUTO_HOLD_NEXT = now + interval
+		return
+	end
+	if now >= AUTO_HOLD_NEXT then
+		AUTO_HOLD_NEXT = now + interval
+		pcall(mouse1release)
+		pcall(mouse1press)
+	end
+end
+
 -- Overlays (weapon info, match HUD, remote viewer) ------------------------
 
 local MONO_FONT = (Drawing.Fonts and Drawing.Fonts.Monospace) or 0
@@ -3266,6 +3343,7 @@ local function updateMatchHud()
 				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 				if character and humanoid and humanoid.Health > 0 then
 					local teamSkip = Config.Esp.TeamCheck
+						and not isFFAMode()
 						and LocalPlayer.Team ~= nil
 						and player.Team ~= nil
 						and LocalPlayer.Team == player.Team
@@ -3740,6 +3818,7 @@ function stopWeaponAnimations()
 end
 
 connect(RunService.RenderStepped, stopWeaponAnimations)
+connect(RunService.RenderStepped, autoHoldStep)
 connect(RunService.RenderStepped, overlayStep)
 connect(Players.PlayerRemoving, destroyEsp)
 
