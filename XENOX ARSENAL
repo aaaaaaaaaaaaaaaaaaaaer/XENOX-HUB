@@ -56,6 +56,7 @@ local Config = {
 	Ragebot = false,
 	RagebotKey = Enum.KeyCode.X,
 	RagebotMode = "Hold", -- Hold | Toggle | Always
+	RagePart = "Game Hitbox",
 	RageFireRate = 12,
 	Triggerbot = false,
 	TriggerRadius = 10,
@@ -69,6 +70,8 @@ local Config = {
 	ShootSpeed = 3,
 	FastSwing = false,
 	SwingSpeed = 3,
+	MakeAllAuto = false,
+	NoWeaponAnims = false,
 	UnlockCosmetics = false,
 	Cosmetics = {
 		Skin = "",
@@ -837,7 +840,7 @@ Window = Library:MakeWindow({
 local AimTab = Window:AddTab("Combat", "Aim assistance")
 tabScopes[AimTab] = "aim"
 
-AimTab:AddSection("MAIN")
+AimTab:AddSection("AIMBOT")
 
 aimToggleHandle = addToggle(AimTab, "Enabled", false, function(state)
 	Config.Enabled = state
@@ -851,8 +854,6 @@ addDropdown(AimTab, "Aim Mode", { "Hold", "Toggle", "Always" }, function(value)
 	Config.Mode = value
 	toggledOn = false
 end, "Hold: aim while the key is down - Toggle: press the key to flip - Always: ignore the key")
-
-AimTab:AddSection("TARGETING")
 
 addSlider(AimTab, "FOV", 30, 500, 150, function(value)
 	Config.FOV = value
@@ -882,45 +883,6 @@ addSlider(AimTab, "Humanize", 0, 10, 0, function(value)
 	Config.Humanize = value
 end, "Small random mouse offset so the aim looks less robotic")
 
-addToggle(AimTab, "Silent Aim (CFrame Spoof)", false, function(state)
-	Config.SilentAim = state
-	if state and not silentIndexOk then
-		notify("Silent Aim", "This executor cannot hook the camera", 3)
-	end
-end, "Spoofs the camera CFrame while you hold fire: shots go to the target inside Silent FOV")
-
-addSlider(AimTab, "Silent FOV", 10, 500, 150, function(value)
-	Config.SilentFOV = value
-end, "Radius in pixels around the crosshair that Silent Aim uses")
-
-rageToggleHandle = addToggle(AimTab, "Ragebot", false, function(state)
-	Config.Ragebot = state
-	if state and not silentIndexOk then
-		notify("Ragebot", "This executor cannot hook the camera", 3)
-	end
-end, "Silent aim + triggerbot with no FOV limit. Fires at any enemy you can see")
-
-addKeybind(AimTab, "Ragebot Key", "X", function(key)
-	Config.RagebotKey = key
-end, "The key the ragebot reacts to")
-
-addDropdown(AimTab, "Ragebot Mode", { "Hold", "Toggle", "Always" }, function(value)
-	Config.RagebotMode = value
-	rageToggledOn = false
-end, "Hold: rage while the key is down - Toggle: press the key to flip - Always: ignore the key")
-
-addSlider(AimTab, "Rage Fire Rate", 1, 30, 12, function(value)
-	Config.RageFireRate = value
-end, "How many times per second Ragebot clicks fire")
-
-addToggle(AimTab, "Triggerbot", false, function(state)
-	Config.Triggerbot = state
-end, "Fire by itself when an enemy is inside the trigger radius")
-
-addSlider(AimTab, "Trigger Radius", 1, 60, 10, function(value)
-	Config.TriggerRadius = value
-end, "Pixels around the crosshair that count for the triggerbot")
-
 addToggle(AimTab, "Team Check", false, function(state)
 	Config.TeamCheck = state
 end, "Never aim at players on your own team")
@@ -938,6 +900,55 @@ addDropdown(AimTab, "FOV Style", { "Ring", "Dot", "Ring + Dot" }, function(value
 end, "How the FOV circle looks")
 
 statusLabel = AimTab:AddLabel("Target: none")
+
+AimTab:AddSection("SILENT AIM")
+
+addToggle(AimTab, "Silent Aim (CFrame Spoof)", false, function(state)
+	Config.SilentAim = state
+	if state and not silentIndexOk then
+		notify("Silent Aim", "This executor cannot hook the camera", 3)
+	end
+end, "Spoofs the camera CFrame while you hold fire: shots go to the target inside Silent FOV")
+
+addSlider(AimTab, "Silent FOV", 10, 500, 150, function(value)
+	Config.SilentFOV = value
+end, "Radius in pixels around the crosshair that Silent Aim uses")
+
+AimTab:AddSection("TRIGGERBOT")
+
+addToggle(AimTab, "Triggerbot", false, function(state)
+	Config.Triggerbot = state
+end, "Fire by itself when an enemy is inside the trigger radius")
+
+addSlider(AimTab, "Trigger Radius", 1, 60, 10, function(value)
+	Config.TriggerRadius = value
+end, "Pixels around the crosshair that count for the triggerbot")
+
+AimTab:AddSection("RAGEBOT")
+
+rageToggleHandle = addToggle(AimTab, "Ragebot", false, function(state)
+	Config.Ragebot = state
+	if state and not silentIndexOk then
+		notify("Ragebot", "This executor cannot hook the camera", 3)
+	end
+end, "Silent aim + triggerbot with no FOV limit. Fires at any enemy you can see")
+
+addKeybind(AimTab, "Ragebot Key", "X", function(key)
+	Config.RagebotKey = key
+end, "The key the ragebot reacts to")
+
+addDropdown(AimTab, "Ragebot Mode", { "Hold", "Toggle", "Always" }, function(value)
+	Config.RagebotMode = value
+	rageToggledOn = false
+end, "Hold: rage while the key is down - Toggle: press the key to flip - Always: ignore the key")
+
+addDropdown(AimTab, "Ragebot Target Part", { "Game Hitbox", "Head", "Upper Torso", "Humanoid Root Part" }, function(value)
+	Config.RagePart = value
+end, "Body part Ragebot aims at. Game Hitbox is the box the game checks for hits")
+
+addSlider(AimTab, "Rage Fire Rate", 1, 30, 12, function(value)
+	Config.RageFireRate = value
+end, "How many times per second Ragebot clicks fire")
 
 local EspTab = Window:AddTab("Esp", "Player visuals")
 tabScopes[EspTab] = "esp"
@@ -1137,6 +1148,17 @@ addSlider(MiscTab, "Swing Speed", 1, 10, 3, function(value)
 	Config.SwingSpeed = value
 end, "How many times faster knives swing")
 
+addToggle(MiscTab, "Make All Guns Automatic", false, function(state)
+	Config.MakeAllAuto = state
+	if not state then
+		restoreAllAutoGuns()
+	end
+end, "Every gun fires non-stop while you hold your click, even snipers and semi-auto guns")
+
+addToggle(MiscTab, "No Weapon Animations", false, function(state)
+	Config.NoWeaponAnims = state
+end, "Stop gun fire, reload and equip animations on your character and viewmodel")
+
 MiscTab:AddSection("COSMETICS")
 
 addToggle(MiscTab, "Unlock All Cosmetics", false, function(state)
@@ -1324,6 +1346,60 @@ local function predictPoint(part, origin)
 	return part.Position + velocity * (dist / 2000) * lead
 end
 
+-- Ragebot: the game registers hits on the character's "Hitbox" part, not on
+-- the Head. The Head part sits mostly above that hit area on small hitboxes,
+-- so aim at the Hitbox centre instead.
+-- Global on purpose: the main chunk is at the Luau local limit (200).
+function resolveRagePart(character)
+	local choice = Config.RagePart or "Game Hitbox"
+	if choice == "Game Hitbox" then
+		local hitbox = character:FindFirstChild("Hitbox")
+		if hitbox and hitbox:IsA("BasePart") then
+			return hitbox
+		end
+		return resolvePart(character)
+	end
+	local names = PART_ALIASES[choice]
+	if names then
+		for _, name in ipairs(names) do
+			local part = character:FindFirstChild(name)
+			if part then
+				return part
+			end
+		end
+	end
+	return resolvePart(character)
+end
+
+-- Ragebot target: nearest enemy in range that is in line of sight, and never a
+-- team mate (shots on team mates do no damage and only waste time).
+function findRageTarget(camera)
+	local range = Config.Range or 500
+	local localRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local localOrigin = localRoot and localRoot.Position or camera.CFrame.Position
+	local best = nil
+	local bestDist = math.huge
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		local sameTeam = LocalPlayer.Team ~= nil and player.Team ~= nil and LocalPlayer.Team == player.Team
+		if player ~= LocalPlayer and not sameTeam then
+			local character = player.Character
+			if character and isAlive(character) then
+				local part = resolveRagePart(character)
+				if part then
+					local dist = (part.Position - localOrigin).Magnitude
+					if dist <= range and dist < bestDist and canSee(camera, character, part.Position) then
+						best = player
+						bestDist = dist
+					end
+				end
+			end
+		end
+	end
+
+	return best
+end
+
 local function findTarget(camera, radiusPixels, ignoreFov, ignoreWalls, ignoreScreen)
 	local viewport = camera.ViewportSize
 	local center = viewport * 0.5
@@ -1394,9 +1470,22 @@ local function aimPointFor(player, camera)
 	return part, predictPoint(part, camera.CFrame.Position)
 end
 
-local function spoofBlockedSource(source)
+-- Lines 70..161 of BulletsAndProjectiles hold the gun recoil and shake
+-- helpers (RotCamera, ShakeCam). They write back the orientation they read,
+-- so they must get the real camera CFrame. The shot code later in the same
+-- script must get the spoofed CFrame for silent aim to work.
+local RECOIL_BLOCK_MAX_LINE = 161
+
+local function spoofBlockedSource(source, line)
 	if type(source) ~= "string" or source == "" then
 		return true
+	end
+	if source:find("BulletsAndProjectiles", 1, true) then
+		local callerLine = tonumber(line)
+		if callerLine == nil or callerLine <= RECOIL_BLOCK_MAX_LINE then
+			return true
+		end
+		return false
 	end
 	if source:find("CameraModule", 1, true) then
 		return true
@@ -1414,6 +1503,24 @@ local function spoofBlockedSource(source)
 		return true
 	end
 	if source:find("Client.Game.Character", 1, true) then
+		return true
+	end
+	-- Other scripts that write the camera itself (boss cams, freecam,
+	-- spectate). They must read the real camera CFrame, not the silent aim
+	-- spoof, or the recoil code turns the view toward the target.
+	if source:find("Client.Game.Camera", 1, true) then
+		return true
+	end
+	if source:find("Client.Game.Freecam", 1, true) then
+		return true
+	end
+	if source:find("Client.Game.Spectate", 1, true) then
+		return true
+	end
+	if source:find("Client.Game.HalloweenAndSlaughter", 1, true) then
+		return true
+	end
+	if source:find("Client.Game.World", 1, true) then
 		return true
 	end
 	return false
@@ -1508,6 +1615,46 @@ local function rageOrbitRoot()
 	return character and character:FindFirstChild("HumanoidRootPart")
 end
 
+-- True while the player holds a melee weapon (Knife, Sword, ...).
+-- Global on purpose: the main chunk is at the Luau local limit (200).
+function isHoldingMelee()
+	-- The game keeps the real equip state in its own State module
+	-- (State.equipped is "melee", "primary", "secondary" or "none").
+	-- The character's EquippedWep value is often empty, so read State first.
+	local okState, state = pcall(function()
+		return require(game:GetService("ReplicatedFirst").Client.Utility.State)
+	end)
+	if okState and type(state) == "table" then
+		if state.equipped == "melee" then
+			return true
+		end
+		if state.equipped == "primary" or state.equipped == "secondary" or state.equipped == "none" then
+			return false
+		end
+	end
+	local character = LocalPlayer.Character
+	local equipped = character and character:FindFirstChild("EquippedWep")
+	if not (equipped and equipped:IsA("StringValue")) then
+		return false
+	end
+	local weaponName = tostring(equipped.Value)
+	if weaponName == "" then
+		return false
+	end
+	local weapons = ReplicatedStorage:FindFirstChild("Weapons")
+	local folder = weapons and weapons:FindFirstChild(weaponName)
+	if not folder then
+		return false
+	end
+	local tags = folder:FindFirstChild("Tags")
+	local weaponType = tags and tags:FindFirstChild("WeaponType")
+	if weaponType and tostring(weaponType.Value) == "Melee" then
+		return true
+	end
+	local typeItem = folder:FindFirstChild("Type")
+	return typeItem ~= nil and tostring(typeItem.Value) == "Knife"
+end
+
 local GuiService = game:GetService("GuiService")
 
 -- True while the mouse is over any menu or HUD. Auto clicks must not land there.
@@ -1587,15 +1734,45 @@ local function rageOrbitHeartbeatStep(dt)
 	end
 	rageOrbitRealCF = root.CFrame
 	humanoid.AutoRotate = false
-	rageOrbitAngle = (rageOrbitAngle + dt * RAGE_ORBIT_SPEED) % (math.pi * 2)
 	local center = targetRoot.Position
+	-- Keep your real facing. Spinning the body spins the game camera.
+	local realRotation = rageOrbitRealCF - rageOrbitRealCF.Position
+	if isHoldingMelee() then
+		-- Melee: the game's knife hit check casts a ray from the camera, Range
+		-- studs long (Knife Range = 6), and hits the target's "Hitbox" part.
+		-- Swing around the Hitbox at close range and jump to new spots a few
+		-- times a second (mini map spam) while the Ragebot swings. Silent aim
+		-- points the camera from each spot straight at the Hitbox, so the
+		-- swings land after a moment.
+		local hitbox = targetCharacter:FindFirstChild("Hitbox")
+		local part = (hitbox and hitbox:IsA("BasePart")) and hitbox or targetRoot
+		center = part.Position
+		local half = part.Size * 0.5
+		local t = os.clock()
+		local slice = math.floor(t * 12)
+		local noiseA = math.abs(math.sin(slice * 12.9898 + 1.3))
+		local noiseB = math.abs(math.sin(slice * 78.233 + 2.7))
+		local noiseC = math.abs(math.sin(slice * 37.719 + 5.1))
+		local noiseD = math.abs(math.sin(slice * 51.137 + 0.7))
+		rageOrbitAngle = (rageOrbitAngle + dt * (8 + noiseA * 12)) % (math.pi * 2)
+		local angle = rageOrbitAngle + (noiseB - 0.5) * 1.1
+		local pitch = (noiseC - 0.5) * 0.9
+		local cosPitch = math.cos(pitch)
+		local dir = Vector3.new(math.cos(angle) * cosPitch, math.sin(pitch), math.sin(angle) * cosPitch)
+		local extent = math.abs(dir.X) * half.X + math.abs(dir.Y) * half.Y + math.abs(dir.Z) * half.Z
+		rageOrbitSpoofCF = CFrame.new(center + dir * (extent + 0.6 + noiseD * 0.8)) * realRotation
+		pcall(function()
+			root.CFrame = rageOrbitSpoofCF
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+		return
+	end
+	rageOrbitAngle = (rageOrbitAngle + dt * RAGE_ORBIT_SPEED) % (math.pi * 2)
 	local offset = Vector3.new(
 		math.cos(rageOrbitAngle) * RAGE_ORBIT_RADIUS,
 		RAGE_ORBIT_HEIGHT,
 		math.sin(rageOrbitAngle) * RAGE_ORBIT_RADIUS
 	)
-	-- Keep your real facing. Spinning the body spins the game camera.
-	local realRotation = rageOrbitRealCF - rageOrbitRealCF.Position
 	rageOrbitSpoofCF = CFrame.new(center + offset) * realRotation
 	pcall(function()
 		root.CFrame = rageOrbitSpoofCF
@@ -1644,24 +1821,35 @@ local function step()
 
 	local rageTarget = nil
 	if isRaging() and localAlive() then
-		rageTarget = findTarget(camera, 0, true, true, true)
+		rageTarget = findRageTarget(camera)
 	end
 	ragePos = nil
 	if rageTarget then
-		local _, rageAim = aimPointFor(rageTarget, camera)
-		ragePos = rageAim
-		startRageOrbit(rageTarget)
-		local rate = math.clamp(tonumber(Config.RageFireRate) or 12, 1, 30)
-		local now = os.clock()
-		if now >= rageNextClick then
-			rageNextClick = now + 1 / rate
-			if not pointerOverGui() then
-				pcall(mouse1press)
-				task.delay(0.025, function()
-					if not tornDown then
-						pcall(mouse1release)
-					end
-				end)
+		local ragePart = resolveRagePart(rageTarget.Character)
+		if ragePart then
+			ragePos = predictPoint(ragePart, camera.CFrame.Position)
+		end
+		-- With No Weapon Animations on, hold the Ragebot clicks while the
+		-- inspect animation plays. A click would stop the inspect.
+		if Config.NoWeaponAnims and isInspecting() then
+			rageNextClick = 0
+			if rageOrbitActive then
+				stopRageOrbit()
+			end
+		else
+			startRageOrbit(rageTarget)
+			local rate = math.clamp(tonumber(Config.RageFireRate) or 12, 1, 30)
+			local now = os.clock()
+			if now >= rageNextClick then
+				rageNextClick = now + 1 / rate
+				if not pointerOverGui() then
+					pcall(mouse1press)
+					task.delay(0.025, function()
+						if not tornDown then
+							pcall(mouse1release)
+						end
+					end)
+				end
 			end
 		end
 	else
@@ -2557,7 +2745,64 @@ local function restoreAmmoHud()
 	end
 end
 
+-- Make All Guns Automatic: set every weapon's Auto value to true on your
+-- client. The game then treats each held click as a held automatic trigger.
+AUTO_GUN_ORIGINAL = {}
+AUTO_GUN_CREATED = {}
+AUTO_GUN_TICK = 0
+
+function restoreAllAutoGuns()
+	for value, original in pairs(AUTO_GUN_ORIGINAL) do
+		AUTO_GUN_ORIGINAL[value] = nil
+		pcall(function()
+			if value.Parent ~= nil then
+				value.Value = original
+			end
+		end)
+	end
+	for i = #AUTO_GUN_CREATED, 1, -1 do
+		local item = AUTO_GUN_CREATED[i]
+		AUTO_GUN_CREATED[i] = nil
+		pcall(function() item:Destroy() end)
+	end
+end
+
+function makeAllGunsAuto()
+	AUTO_GUN_TICK = (AUTO_GUN_TICK + 1) % 10
+	if AUTO_GUN_TICK ~= 0 then
+		return
+	end
+	local weapons = ReplicatedStorage:FindFirstChild("Weapons")
+	if not weapons then
+		return
+	end
+	for _, folder in ipairs(weapons:GetChildren()) do
+		if folder:IsA("Folder") then
+			local auto = folder:FindFirstChild("Auto")
+			if auto and auto:IsA("BoolValue") then
+				if auto.Value ~= true then
+					if AUTO_GUN_ORIGINAL[auto] == nil then
+						AUTO_GUN_ORIGINAL[auto] = auto.Value
+					end
+					auto.Value = true
+				end
+			elseif auto == nil then
+				local created = Instance.new("BoolValue")
+				created.Name = "Auto"
+				created.Value = true
+				created.Parent = folder
+				table.insert(AUTO_GUN_CREATED, created)
+			end
+		end
+	end
+end
+
 local function weaponsStep()
+	if Config.MakeAllAuto then
+		makeAllGunsAuto()
+	elseif next(AUTO_GUN_ORIGINAL) ~= nil or #AUTO_GUN_CREATED > 0 then
+		restoreAllAutoGuns()
+	end
 	local wantAmmo = Config.InfiniteAmmo
 	local wantShoot = Config.FastShoot
 	local wantSwing = Config.FastSwing
@@ -3137,7 +3382,7 @@ do
 				local method = getnamecallmethod()
 				if method == "GetRenderCFrame" and silentIndexOk and (Config.SilentAim or Config.Ragebot) then
 					local camera = Workspace.CurrentCamera
-					if self == camera and not spoofBlockedSource(debug.info(2, "s")) then
+					if self == camera and not spoofBlockedSource(debug.info(2, "s"), debug.info(2, "l")) then
 						local cf = resolveSilentAim(camera)
 						if cf ~= nil then
 							return cf
@@ -3172,7 +3417,7 @@ do
 			oldIndex = hookmetamethod(game, "__index", function(self, key)
 				if (key == "CFrame" or key == "CoordinateFrame") and silentIndexOk and (Config.SilentAim or Config.Ragebot) then
 					local camera = Workspace.CurrentCamera
-					if self == camera and not spoofBlockedSource(debug.info(2, "s")) then
+					if self == camera and not spoofBlockedSource(debug.info(2, "s"), debug.info(2, "l")) then
 						local cf = resolveSilentAim(camera)
 						if cf ~= nil then
 							return cf
@@ -3346,6 +3591,155 @@ connect(RunService.RenderStepped, step)
 connect(RunService.RenderStepped, espStep)
 connect(RunService.RenderStepped, hitboxStep)
 connect(RunService.RenderStepped, weaponsStep)
+-- No Weapon Animations: hide only attack and swing animations and the
+-- muzzle flashes. Inspect, reload, equip and idle animations still play.
+ANIM_ATTACK_NAMES = {
+	"fire", "shoot", "swing", "slash", "stab", "attack", "melee",
+	"punch", "kick", "barrelspin", "prime",
+}
+MUZZLE_FLASH_HOOKED = false
+MUZZLE_HIDDEN = {}
+MUZZLE_SCAN_TICK = 0
+
+function animatorHasInspect(animator)
+	local ok, tracks = pcall(function()
+		return animator:GetPlayingAnimationTracks()
+	end)
+	if not ok then
+		return false
+	end
+	for _, track in ipairs(tracks) do
+		local a = track.Animation
+		local name = string.lower(tostring((a and a.Name) or track.Name or ""))
+		if track.IsPlaying and string.find(name, "inspect", 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+function isInspecting()
+	local character = LocalPlayer.Character
+	if character then
+		for _, d in ipairs(character:GetDescendants()) do
+			if d:IsA("Animator") and animatorHasInspect(d) then
+				return true
+			end
+		end
+	end
+	local camera = Workspace.CurrentCamera
+	if camera then
+		for _, d in ipairs(camera:GetDescendants()) do
+			if d:IsA("Animator") and animatorHasInspect(d) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function isAttackAnimTrack(track)
+	local a = track.Animation
+	local name = string.lower(tostring((a and a.Name) or track.Name or ""))
+	if name == "" then
+		return false
+	end
+	if string.find(name, "inspect", 1, true) then
+		return false
+	end
+	for _, key in ipairs(ANIM_ATTACK_NAMES) do
+		if string.find(name, key, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+function hookMuzzleFlash()
+	if MUZZLE_FLASH_HOOKED then
+		return
+	end
+	local ok, particles = pcall(function()
+		return require(game:GetService("ReplicatedFirst").Client.Game.Particles)
+	end)
+	if ok and type(particles) == "table" and type(particles.CreateMuzzleFlash) == "function" then
+		local originalMuzzleFlash = particles.CreateMuzzleFlash
+		particles.CreateMuzzleFlash = function(...)
+			if (Config.NoWeaponAnims and not tornDown) then
+				return
+			end
+			return originalMuzzleFlash(...)
+		end
+		MUZZLE_FLASH_HOOKED = true
+	end
+end
+
+function restoreMuzzleEmitters()
+	for i = #MUZZLE_HIDDEN, 1, -1 do
+		local emitter = MUZZLE_HIDDEN[i]
+		MUZZLE_HIDDEN[i] = nil
+		pcall(function() emitter.Enabled = true end)
+	end
+end
+
+function hideMuzzleFlashes(camera)
+	for _, d in ipairs(camera:GetDescendants()) do
+		if d:IsA("ParticleEmitter") and string.sub(d.Name, 1, 2) == "P_" and d.Enabled then
+			d.Enabled = false
+			pcall(function() d:Clear() end)
+			table.insert(MUZZLE_HIDDEN, d)
+		end
+	end
+end
+
+function stopAttackAnimations(animator)
+	local ok, tracks = pcall(function()
+		return animator:GetPlayingAnimationTracks()
+	end)
+	if not ok then
+		return
+	end
+	for _, track in ipairs(tracks) do
+		if isAttackAnimTrack(track) then
+			pcall(function() track:Stop(0) end)
+		end
+	end
+end
+
+function stopWeaponAnimations()
+	if tornDown then
+		return
+	end
+	if not Config.NoWeaponAnims then
+		if #MUZZLE_HIDDEN > 0 then
+			restoreMuzzleEmitters()
+		end
+		return
+	end
+	hookMuzzleFlash()
+	local character = LocalPlayer.Character
+	if character then
+		for _, d in ipairs(character:GetDescendants()) do
+			if d:IsA("Animator") then
+				stopAttackAnimations(d)
+			end
+		end
+	end
+	local camera = Workspace.CurrentCamera
+	if camera then
+		for _, d in ipairs(camera:GetDescendants()) do
+			if d:IsA("Animator") then
+				stopAttackAnimations(d)
+			end
+		end
+		MUZZLE_SCAN_TICK = (MUZZLE_SCAN_TICK + 1) % 3
+		if MUZZLE_SCAN_TICK == 0 then
+			hideMuzzleFlashes(camera)
+		end
+	end
+end
+
+connect(RunService.RenderStepped, stopWeaponAnimations)
 connect(RunService.RenderStepped, overlayStep)
 connect(Players.PlayerRemoving, destroyEsp)
 
@@ -3366,6 +3760,7 @@ function teardown()
 	end)
 	restoreAllHitbox()
 	restoreFireRates(false, false)
+	restoreAllAutoGuns()
 	if ammoHudOverridden then
 		ammoHudOverridden = false
 		restoreAmmoHud()
