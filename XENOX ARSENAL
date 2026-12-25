@@ -1392,8 +1392,7 @@ function resolveRagePart(character)
 	return resolvePart(character)
 end
 
--- Ragebot target: nearest enemy in range that is in line of sight, and never a
--- team mate (shots on team mates do no damage and only waste time).
+-- Ragebot target: nearest enemy in range, walls ignored (shoots through walls).
 function findRageTarget(camera)
 	local range = Config.Range or 500
 	local localRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -1409,7 +1408,7 @@ function findRageTarget(camera)
 				local part = resolveRagePart(character)
 				if part then
 					local dist = (part.Position - localOrigin).Magnitude
-					if dist <= range and dist < bestDist and canSee(camera, character, part.Position) then
+					if dist <= range and dist < bestDist then
 						best = player
 						bestDist = dist
 					end
