@@ -71,6 +71,7 @@ local Config = {
 	FastSwing = false,
 	SwingSpeed = 3,
 	MakeAllAuto = false,
+	NoRecoil = false,
 	NoWeaponAnims = false,
 	UnlockCosmetics = false,
 	Cosmetics = {
@@ -162,7 +163,7 @@ local rageNextClick = 0
 
 -- Ragebot movement: orbit the target while the Ragebot shoots.
 local RAGE_ORBIT_RENDER_NAME = "XENOX_RageOrbit"
-local RAGE_ORBIT_RADIUS = 10
+local RAGE_ORBIT_RADIUS = 25
 local RAGE_ORBIT_HEIGHT = 0.5
 local RAGE_ORBIT_SPEED = 2.5
 local rageOrbitActive = false
@@ -1155,6 +1156,13 @@ addToggle(MiscTab, "Make All Guns Automatic", false, function(state)
 	end
 end, "Every gun fires non-stop while you hold your click, even snipers and semi-auto guns")
 
+addToggle(MiscTab, "No Recoil", false, function(state)
+	Config.NoRecoil = state
+	if state and not noRecoilHookOk then
+		notify("No Recoil", "This executor cannot hook the camera", 3)
+	end
+end, "Stop the camera kick and shake when you shoot")
+
 addToggle(MiscTab, "No Weapon Animations", false, function(state)
 	Config.NoWeaponAnims = state
 end, "Stop gun fire, reload and equip animations on your character and viewmodel")
@@ -1688,7 +1696,12 @@ end
 
 -- Glide speed for the orbit move: higher = faster slide, lower = longer
 -- tween. Globals on purpose (main chunk is at the Luau local limit).
-RAGE_ORBIT_GLIDE = 6
+-- Up/down wave for the gun orbit (studs above and below RAGE_ORBIT_HEIGHT).
+RAGE_ORBIT_VERTICAL = 8
+RAGE_ORBIT_GLIDE = 30
+-- Hard cap on the move per frame, so even a far target gives a fast glide
+-- and never a one-frame jump. 3 studs per frame is about 180 studs/second.
+RAGE_ORBIT_MAX_STEP = 3
 rageOrbitCurrent = nil
 
 function applyRageOrbitMove(root, rotation, dt)
@@ -1696,8 +1709,12 @@ function applyRageOrbitMove(root, rotation, dt)
 	if not rageOrbitCurrent then
 		rageOrbitCurrent = root.Position
 	end
-	local alpha = 1 - math.exp(-(dt or 0) * RAGE_ORBIT_GLIDE)
-	rageOrbitCurrent = rageOrbitCurrent:Lerp(goal, math.clamp(alpha, 0, 1))
+	local alpha = math.clamp(1 - math.exp(-(dt or 0) * RAGE_ORBIT_GLIDE), 0, 1)
+	local delta = (goal - rageOrbitCurrent) * alpha
+	if delta.Magnitude > RAGE_ORBIT_MAX_STEP then
+		delta = delta.Unit * RAGE_ORBIT_MAX_STEP
+	end
+	rageOrbitCurrent = rageOrbitCurrent + delta
 	pcall(function()
 		root.CFrame = CFrame.new(rageOrbitCurrent) * rotation
 		root.AssemblyAngularVelocity = Vector3.zero
@@ -1807,7 +1824,7 @@ local function rageOrbitHeartbeatStep(dt)
 	rageOrbitAngle = (rageOrbitAngle + dt * RAGE_ORBIT_SPEED) % (math.pi * 2)
 	local offset = Vector3.new(
 		math.cos(rageOrbitAngle) * RAGE_ORBIT_RADIUS,
-		RAGE_ORBIT_HEIGHT,
+		RAGE_ORBIT_HEIGHT + math.sin(rageOrbitAngle * 2) * RAGE_ORBIT_VERTICAL,
 		math.sin(rageOrbitAngle) * RAGE_ORBIT_RADIUS
 	)
 	rageOrbitSpoofCF = CFrame.new(center + offset) * realRotation
@@ -3522,6 +3539,37 @@ do
 	oldIndexRef = oldIndex
 end
 
+-- No Recoil: the game kicks the camera in ShakeCam and RotCamera (lines 70..161
+-- of BulletsAndProjectiles). They write CurrentCamera.CoordinateFrame. Block
+-- those writes from that script while No Recoil is on. Other camera writes
+-- (mouse look, camera scripts) still pass through.
+noRecoilHookOk = false
+oldNewIndexRef = nil
+do
+	local oldNewIndex = nil
+	if type(hookmetamethod) == "function" then
+		noRecoilHookOk = pcall(function()
+			oldNewIndex = hookmetamethod(game, "__newindex", function(self, key, value)
+				if Config.NoRecoil and (key == "CFrame" or key == "CoordinateFrame") then
+					local camera = Workspace.CurrentCamera
+					if self == camera then
+						local source = debug.info(2, "s")
+						local callerLine = tonumber(debug.info(2, "l"))
+						if type(source) == "string"
+							and source:find("BulletsAndProjectiles", 1, true)
+							and callerLine ~= nil
+							and callerLine <= RECOIL_BLOCK_MAX_LINE then
+							return
+						end
+					end
+				end
+				return oldNewIndex(self, key, value)
+			end)
+		end)
+	end
+	oldNewIndexRef = oldNewIndex
+end
+
 local function updateRemotePanel()
 	if not Config.Info.RemoteViewer then
 		hidePanel(remotePanel)
@@ -3919,6 +3967,14 @@ function teardown()
 	end
 	silentIndexOk = false
 	oldIndexRef = nil
+
+	if noRecoilHookOk and type(hookmetamethod) == "function" and type(oldNewIndexRef) == "function" then
+		pcall(function()
+			hookmetamethod(game, "__newindex", oldNewIndexRef)
+		end)
+	end
+	noRecoilHookOk = false
+	oldNewIndexRef = nil
 
 	if type(getgenv) == "function" then
 		pcall(function()
