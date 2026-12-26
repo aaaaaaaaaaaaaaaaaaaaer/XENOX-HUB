@@ -1686,9 +1686,28 @@ local function pointerOverGui()
 	return ok and type(objects) == "table" and #objects > 0
 end
 
+-- Glide speed for the orbit move: higher = faster slide, lower = longer
+-- tween. Globals on purpose (main chunk is at the Luau local limit).
+RAGE_ORBIT_GLIDE = 6
+rageOrbitCurrent = nil
+
+function applyRageOrbitMove(root, rotation, dt)
+	local goal = rageOrbitSpoofCF.Position
+	if not rageOrbitCurrent then
+		rageOrbitCurrent = root.Position
+	end
+	local alpha = 1 - math.exp(-(dt or 0) * RAGE_ORBIT_GLIDE)
+	rageOrbitCurrent = rageOrbitCurrent:Lerp(goal, math.clamp(alpha, 0, 1))
+	pcall(function()
+		root.CFrame = CFrame.new(rageOrbitCurrent) * rotation
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+end
+
 local function stopRageOrbit()
 	rageOrbitActive = false
 	rageOrbitTarget = nil
+	rageOrbitCurrent = nil
 	local root = rageOrbitRoot()
 	if root and rageOrbitRealCF then
 		pcall(function()
@@ -1733,6 +1752,7 @@ local function startRageOrbit(target)
 			return false
 		end
 		rageOrbitRealCF = root.CFrame
+		rageOrbitCurrent = root.Position
 		rageOrbitAngle = math.random() * math.pi * 2
 		rageOrbitActive = true
 	end
@@ -1781,10 +1801,7 @@ local function rageOrbitHeartbeatStep(dt)
 		local dir = Vector3.new(math.cos(angle) * cosPitch, math.sin(pitch), math.sin(angle) * cosPitch)
 		local extent = math.abs(dir.X) * half.X + math.abs(dir.Y) * half.Y + math.abs(dir.Z) * half.Z
 		rageOrbitSpoofCF = CFrame.new(center + dir * (extent + 0.6 + noiseD * 0.8)) * realRotation
-		pcall(function()
-			root.CFrame = rageOrbitSpoofCF
-			root.AssemblyAngularVelocity = Vector3.zero
-		end)
+		applyRageOrbitMove(root, realRotation, dt)
 		return
 	end
 	rageOrbitAngle = (rageOrbitAngle + dt * RAGE_ORBIT_SPEED) % (math.pi * 2)
@@ -1794,10 +1811,7 @@ local function rageOrbitHeartbeatStep(dt)
 		math.sin(rageOrbitAngle) * RAGE_ORBIT_RADIUS
 	)
 	rageOrbitSpoofCF = CFrame.new(center + offset) * realRotation
-	pcall(function()
-		root.CFrame = rageOrbitSpoofCF
-		root.AssemblyAngularVelocity = Vector3.zero
-	end)
+	applyRageOrbitMove(root, realRotation, dt)
 end
 
 local function setStatus(name)
