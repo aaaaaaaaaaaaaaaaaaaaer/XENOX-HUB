@@ -112,6 +112,19 @@ local Config = {
 		OverlayOffsetX = 0,
 		OverlayOffsetY = 0,
 	},
+	Visuals = {
+		Rain = false,
+		RainIntensity = 100,
+		Snow = false,
+		SnowIntensity = 100,
+		Fog = false,
+		FogDensity = 25,
+		Fullbright = false,
+		Bloom = false,
+		BloomIntensity = 60,
+		ColorBoost = false,
+		Saturation = 35,
+	},
 	Hotkeys = {
 		Reload = Enum.KeyCode.R,
 		Slot1 = Enum.KeyCode.One,
@@ -1101,6 +1114,370 @@ end, "Move all Info panels left or right")
 addSlider(InfoTab, "Offset Y", -300, 300, 0, function(value)
 	Config.Info.OverlayOffsetY = value
 end, "Move all Info panels up or down")
+
+-- Visuals (world effects) -----------------------------------------------
+--
+-- Rain and snow use invisible, anchored weather parts that follow the camera.
+-- The lighting effects save the game's own values first and put them back
+-- when the option is off or the script unloads.
+-- Globals on purpose: the main chunk is at the Luau local limit.
+
+VISUAL = {
+	part = nil,
+	rain = nil,
+	snow = nil,
+	atmosSaved = nil,
+	madeAtmos = nil,
+	bloomSaved = nil,
+	madeBloom = nil,
+	color = nil,
+	lightSaved = nil,
+	windTime = 0,
+}
+
+function visualsApplyLighting()
+	local visuals = Config.Visuals
+	if not visuals then
+		return
+	end
+	local Lighting = game:GetService("Lighting")
+
+	-- Fullbright
+	if visuals.Fullbright then
+		if not VISUAL.lightSaved then
+			VISUAL.lightSaved = {
+				Ambient = Lighting.Ambient,
+				OutdoorAmbient = Lighting.OutdoorAmbient,
+				Brightness = Lighting.Brightness,
+			}
+		end
+		Lighting.Ambient = Color3.fromRGB(155, 155, 170)
+		Lighting.OutdoorAmbient = Color3.fromRGB(170, 172, 190)
+		Lighting.Brightness = 3
+	elseif VISUAL.lightSaved then
+		Lighting.Ambient = VISUAL.lightSaved.Ambient
+		Lighting.OutdoorAmbient = VISUAL.lightSaved.OutdoorAmbient
+		Lighting.Brightness = VISUAL.lightSaved.Brightness
+		VISUAL.lightSaved = nil
+	end
+
+	-- Fog (uses the game's Atmosphere, or adds one if the place has none)
+	local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
+	if visuals.Fog then
+		if not atmosphere then
+			local made = Instance.new("Atmosphere")
+			made.Name = "XENOX_Atmosphere"
+			made.Parent = Lighting
+			VISUAL.madeAtmos = made
+			atmosphere = made
+		end
+		if not VISUAL.atmosSaved or VISUAL.atmosSaved.ref ~= atmosphere then
+			VISUAL.atmosSaved = {
+				ref = atmosphere,
+				Density = atmosphere.Density,
+				Offset = atmosphere.Offset,
+				Color = atmosphere.Color,
+				Decay = atmosphere.Decay,
+				Glare = atmosphere.Glare,
+				Haze = atmosphere.Haze,
+			}
+		end
+		local density = math.clamp((tonumber(visuals.FogDensity) or 25) / 100, 0.02, 0.5)
+		atmosphere.Density = density
+		atmosphere.Offset = 0.25
+		atmosphere.Color = Color3.fromRGB(200, 204, 212)
+		atmosphere.Decay = Color3.fromRGB(120, 128, 145)
+		atmosphere.Glare = 0.35
+		atmosphere.Haze = 1.8
+	elseif VISUAL.atmosSaved then
+		local saved = VISUAL.atmosSaved
+		if saved.ref then
+			saved.ref.Density = saved.Density
+			saved.ref.Offset = saved.Offset
+			saved.ref.Color = saved.Color
+			saved.ref.Decay = saved.Decay
+			saved.ref.Glare = saved.Glare
+			saved.ref.Haze = saved.Haze
+		end
+		VISUAL.atmosSaved = nil
+		if VISUAL.madeAtmos then
+			VISUAL.madeAtmos:Destroy()
+			VISUAL.madeAtmos = nil
+		end
+	end
+
+	-- Bloom (uses the game's BloomEffect, or adds one if the place has none)
+	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
+	if visuals.Bloom then
+		if not bloom then
+			bloom = Instance.new("BloomEffect")
+			bloom.Name = "XENOX_Bloom"
+			bloom.Parent = Lighting
+			VISUAL.madeBloom = bloom
+		end
+		if not VISUAL.bloomSaved or VISUAL.bloomSaved.ref ~= bloom then
+			VISUAL.bloomSaved = {
+				ref = bloom,
+				Intensity = bloom.Intensity,
+				Size = bloom.Size,
+				Threshold = bloom.Threshold,
+				Enabled = bloom.Enabled,
+			}
+		end
+		bloom.Intensity = math.clamp((tonumber(visuals.BloomIntensity) or 60) / 100, 0.05, 3)
+		bloom.Size = 26
+		bloom.Threshold = 0.85
+		bloom.Enabled = true
+	elseif VISUAL.bloomSaved then
+		local saved = VISUAL.bloomSaved
+		if saved.ref then
+			saved.ref.Intensity = saved.Intensity
+			saved.ref.Size = saved.Size
+			saved.ref.Threshold = saved.Threshold
+			saved.ref.Enabled = saved.Enabled
+		end
+		VISUAL.bloomSaved = nil
+		if VISUAL.madeBloom then
+			VISUAL.madeBloom:Destroy()
+			VISUAL.madeBloom = nil
+		end
+	end
+
+	-- Colour boost
+	if visuals.ColorBoost then
+		if not VISUAL.color or VISUAL.color.Parent == nil then
+			VISUAL.color = Instance.new("ColorCorrectionEffect")
+			VISUAL.color.Name = "XENOX_Color"
+			VISUAL.color.Parent = Lighting
+		end
+		VISUAL.color.Saturation = math.clamp((tonumber(visuals.Saturation) or 35) / 100, -1, 1)
+		VISUAL.color.Contrast = 0.12
+		VISUAL.color.Brightness = 0.02
+	elseif VISUAL.color then
+		VISUAL.color:Destroy()
+		VISUAL.color = nil
+	end
+end
+
+function visualsEnsureWeather()
+	if not VISUAL.part or VISUAL.part.Parent == nil then
+		local part = Instance.new("Part")
+		part.Name = "XENOX_Weather"
+		part.Anchored = true
+		part.CanCollide = false
+		part.CanTouch = false
+		part.CanQuery = false
+		part.Transparency = 1
+		part.Size = Vector3.new(90, 16, 90)
+		part.Parent = Workspace
+		VISUAL.part = part
+	end
+	if not VISUAL.rain or VISUAL.rain.Parent == nil then
+		local rain = Instance.new("ParticleEmitter")
+		rain.Name = "XENOX_Rain"
+		rain.Texture = ""
+		rain.Color = ColorSequence.new(Color3.fromRGB(205, 224, 255))
+		rain.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.05),
+			NumberSequenceKeypoint.new(0.7, 0.2),
+			NumberSequenceKeypoint.new(1, 0.75),
+		})
+		rain.LightEmission = 0.55
+		rain.LightInfluence = 0.25
+		rain.Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.55),
+			NumberSequenceKeypoint.new(1, 0.4),
+		})
+		pcall(function()
+			rain.Orientation = Enum.ParticleOrientation.VelocityParallel
+			rain.Squash = NumberSequence.new(11)
+		end)
+		rain.Lifetime = NumberRange.new(0.5, 0.7)
+		rain.Rate = 0
+		rain.Speed = NumberRange.new(190, 270)
+		rain.SpreadAngle = Vector2.new(4, 4)
+		rain.Acceleration = Vector3.new(-30, -120, 0)
+		rain.Shape = Enum.ParticleEmitterShape.Box
+		rain.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+		rain.EmissionDirection = Enum.NormalId.Bottom
+		rain.ZOffset = 0.5
+		rain.Enabled = false
+		rain.Parent = VISUAL.part
+		VISUAL.rain = rain
+	end
+	if not VISUAL.snow or VISUAL.snow.Parent == nil then
+		local snow = Instance.new("ParticleEmitter")
+		snow.Name = "XENOX_Snow"
+		snow.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+		snow.Color = ColorSequence.new(Color3.fromRGB(244, 249, 255))
+		snow.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0),
+			NumberSequenceKeypoint.new(0.7, 0.1),
+			NumberSequenceKeypoint.new(1, 0.85),
+		})
+		snow.LightEmission = 0.35
+		snow.LightInfluence = 0.4
+		snow.Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.4),
+			NumberSequenceKeypoint.new(0.5, 0.65),
+			NumberSequenceKeypoint.new(1, 0.35),
+		})
+		snow.Lifetime = NumberRange.new(5, 7)
+		snow.Rate = 0
+		snow.Speed = NumberRange.new(6, 11)
+		snow.SpreadAngle = Vector2.new(14, 14)
+		snow.Acceleration = Vector3.new(7, -1.5, 3)
+		snow.Rotation = NumberRange.new(0, 360)
+		snow.RotSpeed = NumberRange.new(-70, 70)
+		snow.Shape = Enum.ParticleEmitterShape.Box
+		snow.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+		snow.EmissionDirection = Enum.NormalId.Bottom
+		snow.ZOffset = 0.4
+		snow.Enabled = false
+		snow.Parent = VISUAL.part
+		VISUAL.snow = snow
+	end
+end
+
+function visualsStep(dt)
+	if tornDown then
+		return
+	end
+	local visuals = Config.Visuals
+	if not visuals then
+		return
+	end
+	local camera = Workspace.CurrentCamera
+	if camera == nil then
+		return
+	end
+	local wantRain = visuals.Rain == true
+	local wantSnow = visuals.Snow == true
+	if not wantRain and not wantSnow then
+		if VISUAL.rain then
+			VISUAL.rain.Enabled = false
+			VISUAL.rain.Rate = 0
+		end
+		if VISUAL.snow then
+			VISUAL.snow.Enabled = false
+			VISUAL.snow.Rate = 0
+		end
+		return
+	end
+	visualsEnsureWeather()
+	VISUAL.windTime = (VISUAL.windTime or 0) + (dt or 0)
+	local windX = math.sin(VISUAL.windTime * 0.45) * 26
+	local windZ = math.cos(VISUAL.windTime * 0.31) * 18
+	local camPos = realCameraCF(camera).Position
+	if wantRain then
+		VISUAL.part.CFrame = CFrame.new(camPos + Vector3.new(0, 18, 0))
+		VISUAL.rain.Acceleration = Vector3.new(windX * 1.6 - 25, -55, windZ * 1.2)
+		VISUAL.rain.Rate = math.clamp(tonumber(visuals.RainIntensity) or 100, 10, 200) * 12
+		VISUAL.rain.Enabled = true
+	elseif VISUAL.rain then
+		VISUAL.rain.Enabled = false
+		VISUAL.rain.Rate = 0
+	end
+	if wantSnow then
+		if not wantRain then
+			VISUAL.part.CFrame = CFrame.new(camPos + Vector3.new(0, 14, 0))
+		end
+		VISUAL.snow.Acceleration = Vector3.new(windX * 0.35, -1.5, windZ * 0.35)
+		VISUAL.snow.Rate = math.clamp(tonumber(visuals.SnowIntensity) or 100, 10, 200) * 1.6
+		VISUAL.snow.Enabled = true
+	elseif VISUAL.snow then
+		VISUAL.snow.Enabled = false
+		VISUAL.snow.Rate = 0
+	end
+end
+
+function visualsCleanup()
+	if Config.Visuals then
+		Config.Visuals.Rain = false
+		Config.Visuals.Snow = false
+		Config.Visuals.Fog = false
+		Config.Visuals.Fullbright = false
+		Config.Visuals.Bloom = false
+		Config.Visuals.ColorBoost = false
+	end
+	pcall(visualsApplyLighting)
+	for _, key in ipairs({ "rain", "snow" }) do
+		if VISUAL[key] then
+			pcall(function()
+				VISUAL[key]:Destroy()
+			end)
+			VISUAL[key] = nil
+		end
+	end
+	if VISUAL.part then
+		pcall(function()
+			VISUAL.part:Destroy()
+		end)
+		VISUAL.part = nil
+	end
+end
+
+VisualsTab = Window:AddTab("Visuals", "World visuals")
+tabScopes[VisualsTab] = "visuals"
+
+VisualsTab:AddSection("WEATHER")
+
+addToggle(VisualsTab, "Rain", false, function(state)
+	Config.Visuals.Rain = state
+	visualsStep(0)
+end, "Heavy rain around you that drifts with the wind")
+
+addSlider(VisualsTab, "Rain Intensity", 10, 200, 100, function(value)
+	Config.Visuals.RainIntensity = value
+end, "How many rain drops fall")
+
+addToggle(VisualsTab, "Snow", false, function(state)
+	Config.Visuals.Snow = state
+	visualsStep(0)
+end, "Soft falling snow that drifts with the wind")
+
+addSlider(VisualsTab, "Snow Intensity", 10, 200, 100, function(value)
+	Config.Visuals.SnowIntensity = value
+end, "How many snowflakes fall")
+
+VisualsTab:AddSection("ATMOSPHERE")
+
+addToggle(VisualsTab, "Fog", false, function(state)
+	Config.Visuals.Fog = state
+	visualsApplyLighting()
+end, "Thick distance fog that makes far players hard to see")
+
+addSlider(VisualsTab, "Fog Density", 5, 50, 25, function(value)
+	Config.Visuals.FogDensity = value
+	visualsApplyLighting()
+end, "How thick the fog is")
+
+addToggle(VisualsTab, "Fullbright", false, function(state)
+	Config.Visuals.Fullbright = state
+	visualsApplyLighting()
+end, "Brighten the whole map so dark corners are easy to see")
+
+VisualsTab:AddSection("LIGHTING")
+
+addToggle(VisualsTab, "Bloom", false, function(state)
+	Config.Visuals.Bloom = state
+	visualsApplyLighting()
+end, "Glow around bright lights and the sky")
+
+addSlider(VisualsTab, "Bloom Intensity", 10, 250, 60, function(value)
+	Config.Visuals.BloomIntensity = value
+	visualsApplyLighting()
+end, "Strength of the glow")
+
+addToggle(VisualsTab, "Color Boost", false, function(state)
+	Config.Visuals.ColorBoost = state
+	visualsApplyLighting()
+end, "Sharper, more colourful world")
+
+addSlider(VisualsTab, "Saturation", 0, 100, 35, function(value)
+	Config.Visuals.Saturation = value
+	visualsApplyLighting()
+end, "Colour strength of Color Boost")
 
 local MiscTab = Window:AddTab("Misc", "Extra tools")
 tabScopes[MiscTab] = "misc"
@@ -3912,6 +4289,7 @@ end
 connect(RunService.RenderStepped, stopWeaponAnimations)
 connect(RunService.RenderStepped, autoHoldStep)
 connect(RunService.RenderStepped, overlayStep)
+connect(RunService.RenderStepped, visualsStep)
 connect(Players.PlayerRemoving, destroyEsp)
 
 -- Teardown ----------------------------------------------------------------
@@ -3932,6 +4310,7 @@ function teardown()
 	restoreAllHitbox()
 	restoreFireRates(false, false)
 	restoreAllAutoGuns()
+	visualsCleanup()
 	if ammoHudOverridden then
 		ammoHudOverridden = false
 		restoreAmmoHud()
