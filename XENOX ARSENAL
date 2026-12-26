@@ -163,7 +163,7 @@ local rageNextClick = 0
 
 -- Ragebot movement: orbit the target while the Ragebot shoots.
 local RAGE_ORBIT_RENDER_NAME = "XENOX_RageOrbit"
-local RAGE_ORBIT_RADIUS = 25
+local RAGE_ORBIT_RADIUS = 10
 local RAGE_ORBIT_HEIGHT = 0.5
 local RAGE_ORBIT_SPEED = 2.5
 local rageOrbitActive = false
@@ -1351,7 +1351,7 @@ local function canSee(camera, character, position)
 	if not Config.WallCheck then
 		return true
 	end
-	local origin = camera.CFrame.Position
+	local origin = realCameraCF(camera).Position
 	local exclude = {}
 	if LocalPlayer.Character then
 		table.insert(exclude, LocalPlayer.Character)
@@ -1404,7 +1404,7 @@ end
 function findRageTarget(camera)
 	local range = Config.Range or 500
 	local localRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-	local localOrigin = localRoot and localRoot.Position or camera.CFrame.Position
+	local localOrigin = localRoot and localRoot.Position or realCameraCF(camera).Position
 	local best = nil
 	local bestDist = math.huge
 
@@ -1435,7 +1435,7 @@ local function findTarget(camera, radiusPixels, ignoreFov, ignoreWalls, ignoreSc
 	local best = nil
 	local bestScore = math.huge
 	local range = Config.Range or 500
-	local camPos = camera.CFrame.Position
+	local camPos = realCameraCF(camera).Position
 
 	local localRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 	local localOrigin = localRoot and localRoot.Position or camPos
@@ -1495,7 +1495,7 @@ local function aimPointFor(player, camera)
 	if not part then
 		return nil, nil
 	end
-	return part, predictPoint(part, camera.CFrame.Position)
+	return part, predictPoint(part, realCameraCF(camera).Position)
 end
 
 -- Lines 70..161 of BulletsAndProjectiles hold the gun recoil and shake
@@ -1554,49 +1554,80 @@ local function spoofBlockedSource(source, line)
 	return false
 end
 
+-- Real camera CFrame, read through the original __index so the silent aim
+-- spoof does not affect our own code. Global on purpose (local limit).
+function realCameraCF(camera)
+	camera = camera or Workspace.CurrentCamera
+	if camera == nil then
+		return CFrame.new()
+	end
+	if oldIndexRef then
+		local ok, cf = pcall(oldIndexRef, camera, "CFrame")
+		if ok and typeof(cf) == "CFrame" then
+			return cf
+		end
+	end
+	return camera.CFrame
+end
+
+-- Guard so a camera read inside the aim code falls back to the real camera
+-- instead of calling this again.
+silentBusy = false
+
+-- Build the aim CFrame fresh on every read. Nothing is cached between frames,
+-- so a shot always uses the current target point and the current character
+-- position, even when the player stands still.
 local function resolveSilentAim(camera)
 	if camera == nil or camera ~= Workspace.CurrentCamera then
 		return nil
 	end
-	if silentFrame == silentFrameId and silentCamera == camera then
-		return silentCFrame
+	if silentBusy then
+		return nil
 	end
-	silentFrame = silentFrameId
-	silentCamera = camera
-	silentCFrame = nil
 	if not silentIndexOk or not localAlive() then
 		return nil
 	end
-	local camPos = camera.CFrame.Position
-	if Config.Ragebot and ragePos ~= nil then
-		local shootOrigin = camPos
-		if rageOrbitActive and rageOrbitSpoofCF then
-			shootOrigin = rageOrbitSpoofCF.Position
+	silentBusy = true
+	local ok, result = pcall(function()
+		local camPos = realCameraCF(camera).Position
+		if Config.Ragebot and ragePos ~= nil then
+			-- Fire from where the character really is (the gliding orbit
+			-- point), not from the orbit goal ahead of it.
+			local shootOrigin = camPos
+			if rageOrbitActive and rageOrbitCurrent then
+				shootOrigin = rageOrbitCurrent
+			elseif rageOrbitActive and rageOrbitSpoofCF then
+				shootOrigin = rageOrbitSpoofCF.Position
+			end
+			if (ragePos - shootOrigin).Magnitude >= 1 then
+				return CFrame.lookAt(shootOrigin, ragePos)
+			end
 		end
-		if (ragePos - shootOrigin).Magnitude >= 1 then
-			silentCFrame = CFrame.lookAt(shootOrigin, ragePos)
-			return silentCFrame
+		if not Config.SilentAim then
+			return nil
 		end
+		if not (firing or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) then
+			return nil
+		end
+		local target = findTarget(camera, Config.SilentFOV or Config.FOV)
+		if not target then
+			return nil
+		end
+		local part, aimPos = aimPointFor(target, camera)
+		if not part or not aimPos then
+			return nil
+		end
+		if (aimPos - camPos).Magnitude < 1 then
+			return nil
+		end
+		silentCFrame = CFrame.lookAt(camPos, aimPos)
+		return silentCFrame
+	end)
+	silentBusy = false
+	if ok then
+		return result
 	end
-	if not Config.SilentAim then
-		return nil
-	end
-	if not (firing or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) then
-		return nil
-	end
-	local target = findTarget(camera, Config.SilentFOV or Config.FOV)
-	if not target then
-		return nil
-	end
-	local part, aimPos = aimPointFor(target, camera)
-	if not part or not aimPos then
-		return nil
-	end
-	if (aimPos - camPos).Magnitude < 1 then
-		return nil
-	end
-	silentCFrame = CFrame.lookAt(camPos, aimPos)
-	return silentCFrame
+	return nil
 end
 
 local function isAiming()
@@ -1697,7 +1728,7 @@ end
 -- Glide speed for the orbit move: higher = faster slide, lower = longer
 -- tween. Globals on purpose (main chunk is at the Luau local limit).
 -- Up/down wave for the gun orbit (studs above and below RAGE_ORBIT_HEIGHT).
-RAGE_ORBIT_VERTICAL = 8
+RAGE_ORBIT_VERTICAL = 10
 RAGE_ORBIT_GLIDE = 30
 -- Hard cap on the move per frame, so even a far target gives a fast glide
 -- and never a one-frame jump. 3 studs per frame is about 180 studs/second.
@@ -1878,7 +1909,7 @@ local function step()
 	if rageTarget then
 		local ragePart = resolveRagePart(rageTarget.Character)
 		if ragePart then
-			ragePos = predictPoint(ragePart, camera.CFrame.Position)
+			ragePos = predictPoint(ragePart, realCameraCF(camera).Position)
 		end
 		-- With No Weapon Animations on, hold the Ragebot clicks while the
 		-- inspect animation plays. A click would stop the inspect.
@@ -2233,7 +2264,7 @@ local function espStep()
 		return
 	end
 	local viewport = camera.ViewportSize
-	local origin = camera.CFrame.Position
+	local origin = realCameraCF(camera).Position
 
 	for _, player in ipairs(Players:GetPlayers()) do
 		if player ~= LocalPlayer then
@@ -3252,7 +3283,7 @@ local function updatePlayerListPanel()
 	end
 	local camera = Workspace.CurrentCamera
 	local localRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-	local origin = localRoot and localRoot.Position or (camera and camera.CFrame.Position) or Vector3.new()
+	local origin = localRoot and localRoot.Position or (camera and realCameraCF(camera).Position) or Vector3.new()
 
 	local list = {}
 	for _, player in ipairs(Players:GetPlayers()) do
@@ -3366,7 +3397,7 @@ local function updateMatchHud()
 		local nearest = math.huge
 		local camera = Workspace.CurrentCamera
 		local localRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-		local origin = localRoot and localRoot.Position or (camera and camera.CFrame.Position) or Vector3.new()
+		local origin = localRoot and localRoot.Position or (camera and realCameraCF(camera).Position) or Vector3.new()
 		for _, player in ipairs(Players:GetPlayers()) do
 			if player ~= LocalPlayer then
 				local character = player.Character
