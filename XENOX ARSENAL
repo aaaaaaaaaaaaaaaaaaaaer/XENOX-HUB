@@ -1272,39 +1272,6 @@ function visualsEnsureWeather()
 		part.Parent = Workspace
 		VISUAL.part = part
 	end
-	if not VISUAL.rain or VISUAL.rain.Parent == nil then
-		local rain = Instance.new("ParticleEmitter")
-		rain.Name = "XENOX_Rain"
-		rain.Texture = ""
-		rain.Color = ColorSequence.new(Color3.fromRGB(205, 224, 255))
-		rain.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.05),
-			NumberSequenceKeypoint.new(0.7, 0.2),
-			NumberSequenceKeypoint.new(1, 0.75),
-		})
-		rain.LightEmission = 0.55
-		rain.LightInfluence = 0.25
-		rain.Size = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.55),
-			NumberSequenceKeypoint.new(1, 0.4),
-		})
-		pcall(function()
-			rain.Orientation = Enum.ParticleOrientation.VelocityParallel
-			rain.Squash = NumberSequence.new(11)
-		end)
-		rain.Lifetime = NumberRange.new(0.5, 0.7)
-		rain.Rate = 0
-		rain.Speed = NumberRange.new(190, 270)
-		rain.SpreadAngle = Vector2.new(4, 4)
-		rain.Acceleration = Vector3.new(-30, -120, 0)
-		rain.Shape = Enum.ParticleEmitterShape.Box
-		rain.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
-		rain.EmissionDirection = Enum.NormalId.Bottom
-		rain.ZOffset = 0.5
-		rain.Enabled = false
-		rain.Parent = VISUAL.part
-		VISUAL.rain = rain
-	end
 	if not VISUAL.snow or VISUAL.snow.Parent == nil then
 		local snow = Instance.new("ParticleEmitter")
 		snow.Name = "XENOX_Snow"
@@ -1339,6 +1306,264 @@ function visualsEnsureWeather()
 	end
 end
 
+-- Rain copied from XenoxWeather.lua: a pool of elongated 3D streaks that
+-- spawn inside the camera view, fall with a small tilt and respawn on the ground.
+-- Each streak is a stretched sphere mesh turned to point along its own velocity.
+function visualsRainConfig()
+	if VISUAL.rainCfg then
+		return VISUAL.rainCfg
+	end
+	VISUAL.rainCfg = {
+		SpawnDistance = 42,
+		Depth = 78,
+		WidthScale = 1.32,
+		FrustumPadding = 0.85,
+		MinFallSpeed = 62,
+		MaxFallSpeed = 96,
+		LengthScale = 0.10,
+		MinLength = 0.9,
+		MaxLength = 3.2,
+		Width = 0.05,
+		WidthJitter = 0.025,
+		OpacityScale = 0.45,
+		MaxTiltDegrees = 4,
+		Color = Color3.fromRGB(198, 214, 232),
+		NearBoost = 0.45,
+		NearDistance = 14,
+		FarFade = 0.55,
+		FarDistance = 95,
+		Speckle = 0.10,
+		Styles = {
+			Fine = { weight = 0.54, width = 1.05, alpha = 0.55, glow = 0.00, tint = 1.00 },
+			Glow = { weight = 0.06, width = 1.05, alpha = 0.90, glow = 1.00, tint = 0.84 },
+			Heavy = { weight = 0.20, width = 1.90, alpha = 0.84, glow = 0.00, tint = 0.88 },
+			Veil = { weight = 0.18, width = 0.40, alpha = 0.28, glow = 0.00, tint = 1.06 },
+		},
+	}
+	return VISUAL.rainCfg
+end
+
+function visualsRainPickStyle(cfg)
+	local names = { "Fine", "Glow", "Heavy", "Veil" }
+	local total = 0
+	for _, name in ipairs(names) do
+		total = total + cfg.Styles[name].weight
+	end
+	local roll = math.random() * total
+	for _, name in ipairs(names) do
+		local style = cfg.Styles[name]
+		roll = roll - style.weight
+		if roll <= 0 then
+			return style
+		end
+	end
+	return cfg.Styles.Fine
+end
+
+function visualsRainCreate()
+	local cfg = visualsRainConfig()
+	local width = cfg.Width + (math.random() * 2 - 1) * cfg.WidthJitter
+	local style = visualsRainPickStyle(cfg)
+	local part = Instance.new("Part")
+	part.Name = "RainStreak"
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Locked = true
+	part.Material = style.glow > 0.5 and Enum.Material.Neon or Enum.Material.SmoothPlastic
+	part.Reflectance = style.glow > 0.5 and 0 or 0.12
+	part.Color = cfg.Color
+	part.Transparency = 1
+	part.Size = Vector3.new(width, width, cfg.MinLength)
+	part.CFrame = CFrame.new(0, -3000, 0)
+	local mesh = Instance.new("SpecialMesh")
+	mesh.MeshType = Enum.MeshType.Sphere
+	mesh.Scale = Vector3.new(1, 1, 1)
+	mesh.Parent = part
+	part.Parent = VISUAL.rainFolder
+	return {
+		part = part,
+		alive = false,
+		width = width * style.width,
+		style = style,
+		tint = style.tint * (1 + (math.random() * 2 - 1) * cfg.Speckle),
+		pos = Vector3.zero,
+		vel = Vector3.zero,
+		len = 2,
+		floorY = 0,
+	}
+end
+
+function visualsRainGround(world)
+	local params = VISUAL.rainRayParams
+	if not params then
+		params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		VISUAL.rainRayParams = params
+	end
+	local char = LocalPlayer and LocalPlayer.Character
+	params.FilterDescendantsInstances = char and { char } or {}
+	local ok, result = pcall(function()
+		return Workspace:Raycast(world + Vector3.new(0, 2, 0), Vector3.new(0, -140, 0), params)
+	end)
+	if ok and result then
+		return result.Position.Y
+	end
+	return world.Y - 90
+end
+
+function visualsRainSpawn(drop, fov, aspect, camCF, wind)
+	local cfg = visualsRainConfig()
+	local nearDepth = math.max(3, cfg.SpawnDistance - cfg.Depth * 0.5)
+	local farDepth = cfg.SpawnDistance + cfg.Depth * 0.5
+	local depth = nearDepth + math.random() * (farDepth - nearDepth)
+	local tanHalf = math.tan(math.rad(fov) * 0.5)
+	local halfHeight = tanHalf * depth * cfg.FrustumPadding
+	local halfWidth = halfHeight * aspect * cfg.WidthScale
+	local localPoint = Vector3.new((math.random() * 2 - 1) * halfWidth, halfHeight * 1.12, -depth)
+	local world = camCF * localPoint
+	local camY = camCF.Position.Y
+	if world.Y > camY + 20 then
+		world = Vector3.new(world.X, camY + 2 + math.random() * 18, world.Z)
+	end
+	local fallSpeed = cfg.MinFallSpeed + math.random() * (cfg.MaxFallSpeed - cfg.MinFallSpeed)
+	local horizontal = Vector3.new(wind.X, 0, wind.Z)
+	local maxHorizontal = fallSpeed * math.tan(math.rad(cfg.MaxTiltDegrees))
+	if horizontal.Magnitude > maxHorizontal and horizontal.Magnitude > 0 then
+		horizontal = horizontal.Unit * maxHorizontal
+	end
+	local velocity = Vector3.new(horizontal.X, -fallSpeed, horizontal.Z)
+	local length = math.clamp(velocity.Magnitude * cfg.LengthScale, cfg.MinLength, cfg.MaxLength)
+	local nearW = cfg.NearDistance
+	local farW = math.max(cfg.FarDistance, nearW + 1)
+	local depthT = math.clamp((depth - nearW) / (farW - nearW), 0, 1)
+	local widthScale = 1 + cfg.NearBoost * (1 - depthT) - cfg.FarFade * depthT
+	local style = drop.style
+	local opacity = math.clamp(cfg.OpacityScale * (2 - style.alpha), 0, 1)
+	local alpha = 1 - opacity * (1 - depthT * 0.35)
+	local nearClip = math.clamp((depth - 4) / 8, 0.22, 1)
+	local transparency = math.clamp(alpha + (1 - nearClip) * 0.22, 0.12, 0.96)
+	local width = drop.width * widthScale * nearClip
+	local tint = drop.tint or 1
+	drop.pos = world
+	drop.vel = velocity
+	drop.len = length
+	drop.alive = true
+	local part = drop.part
+	part.Color = Color3.new(
+		math.clamp(cfg.Color.R * tint, 0, 1),
+		math.clamp(cfg.Color.G * tint, 0, 1),
+		math.clamp(cfg.Color.B * tint, 0, 1)
+	)
+	part.Transparency = transparency
+	part.Size = Vector3.new(width, width, length * math.clamp(nearClip + 0.35, 0.5, 1))
+	local direction = velocity.Unit
+	local center = world - direction * (length * 0.5)
+	part.CFrame = CFrame.lookAt(center, center + direction)
+	drop.floorY = visualsRainGround(world)
+end
+
+function visualsStepRainParts(dt, intensity)
+	local cfg = visualsRainConfig()
+	local want = math.clamp(math.floor((tonumber(intensity) or 0) * 2.2), 0, 460)
+	if not VISUAL.rainFolder or VISUAL.rainFolder.Parent == nil then
+		if VISUAL.rainFolder then
+			pcall(function()
+				VISUAL.rainFolder:Destroy()
+			end)
+		end
+		VISUAL.rainFolder = Instance.new("Folder")
+		VISUAL.rainFolder.Name = "XENOX_Rain"
+		VISUAL.rainFolder.Parent = Workspace
+		VISUAL.rainPool = {}
+		VISUAL.rainAlive = 0
+		VISUAL.rainFilled = false
+	end
+	local pool = VISUAL.rainPool
+	local camera = Workspace.CurrentCamera
+	if camera == nil then
+		return
+	end
+	local createBudget = 24
+	while #pool < want and createBudget > 0 do
+		createBudget = createBudget - 1
+		pool[#pool + 1] = visualsRainCreate()
+	end
+	for i = want + 1, #pool do
+		local drop = pool[i]
+		if drop.alive then
+			drop.alive = false
+			drop.part.Transparency = 1
+			drop.part.CFrame = CFrame.new(0, -3000, 0)
+		end
+	end
+	if want <= 0 then
+		VISUAL.rainAlive = 0
+		VISUAL.rainFilled = false
+		return
+	end
+	local camCF = realCameraCF(camera)
+	local fov = camera.FieldOfView
+	local tanHalf = math.tan(math.rad(fov) * 0.5)
+	local viewport = camera.ViewportSize
+	local aspect = viewport.X / math.max(viewport.Y, 1)
+	local maxDepth = (cfg.SpawnDistance + cfg.Depth) * 1.15
+	local t = VISUAL.windTime or 0
+	local wind = Vector3.new(math.sin(t * 0.45) * 7, 0, math.cos(t * 0.33) * 5)
+	local spawnBudget = VISUAL.rainFilled and 14 or 80
+	local spawned = 0
+	local active = 0
+	local step = dt or 0
+	for i = 1, want do
+		local drop = pool[i]
+		if not drop.alive then
+			if spawned < spawnBudget then
+				visualsRainSpawn(drop, fov, aspect, camCF, wind)
+				spawned = spawned + 1
+			end
+		else
+			local position = drop.pos + drop.vel * step
+			if position.Y <= drop.floorY then
+				if spawned < spawnBudget then
+					visualsRainSpawn(drop, fov, aspect, camCF, wind)
+					spawned = spawned + 1
+				else
+					drop.alive = false
+					drop.part.Transparency = 1
+					drop.part.CFrame = CFrame.new(0, -3000, 0)
+				end
+			else
+				local cameraSpace = camCF:PointToObjectSpace(position)
+				local depth = -cameraSpace.Z
+				local visible = depth > 1.5 and depth < maxDepth
+				if visible then
+					local halfHeight = tanHalf * depth
+					local halfWidth = halfHeight * aspect
+					visible = math.abs(cameraSpace.X) <= halfWidth * 1.08 and math.abs(cameraSpace.Y) <= halfHeight * 1.14
+				end
+				if visible then
+					drop.pos = position
+					local direction = drop.vel.Unit
+					local center = position - direction * (drop.len * 0.5)
+					drop.part.CFrame = CFrame.lookAt(center, center + direction)
+					active = active + 1
+				elseif spawned < spawnBudget then
+					visualsRainSpawn(drop, fov, aspect, camCF, wind)
+					spawned = spawned + 1
+				else
+					drop.alive = false
+					drop.part.Transparency = 1
+					drop.part.CFrame = CFrame.new(0, -3000, 0)
+				end
+			end
+		end
+	end
+	VISUAL.rainAlive = active
+	VISUAL.rainFilled = true
+end
+
 function visualsStep(dt)
 	if tornDown then
 		return
@@ -1354,10 +1579,20 @@ function visualsStep(dt)
 	local wantRain = visuals.Rain == true
 	local wantSnow = visuals.Snow == true
 	if not wantRain and not wantSnow then
-		if VISUAL.rain then
-			VISUAL.rain.Enabled = false
-			VISUAL.rain.Rate = 0
+		visualsStepRainParts(0, 0)
+		if VISUAL.snow then
+			VISUAL.snow.Enabled = false
+			VISUAL.snow.Rate = 0
 		end
+		return
+	end
+	VISUAL.windTime = (VISUAL.windTime or 0) + (dt or 0)
+	if wantRain then
+		visualsStepRainParts(dt, math.clamp(tonumber(visuals.RainIntensity) or 100, 10, 200))
+	else
+		visualsStepRainParts(0, 0)
+	end
+	if not wantSnow then
 		if VISUAL.snow then
 			VISUAL.snow.Enabled = false
 			VISUAL.snow.Rate = 0
@@ -1365,19 +1600,9 @@ function visualsStep(dt)
 		return
 	end
 	visualsEnsureWeather()
-	VISUAL.windTime = (VISUAL.windTime or 0) + (dt or 0)
 	local windX = math.sin(VISUAL.windTime * 0.45) * 26
 	local windZ = math.cos(VISUAL.windTime * 0.31) * 18
 	local camPos = realCameraCF(camera).Position
-	if wantRain then
-		VISUAL.part.CFrame = CFrame.new(camPos + Vector3.new(0, 18, 0))
-		VISUAL.rain.Acceleration = Vector3.new(windX * 1.6 - 25, -55, windZ * 1.2)
-		VISUAL.rain.Rate = math.clamp(tonumber(visuals.RainIntensity) or 100, 10, 200) * 12
-		VISUAL.rain.Enabled = true
-	elseif VISUAL.rain then
-		VISUAL.rain.Enabled = false
-		VISUAL.rain.Rate = 0
-	end
 	if wantSnow then
 		if not wantRain then
 			VISUAL.part.CFrame = CFrame.new(camPos + Vector3.new(0, 14, 0))
@@ -1401,6 +1626,15 @@ function visualsCleanup()
 		Config.Visuals.ColorBoost = false
 	end
 	pcall(visualsApplyLighting)
+	if VISUAL.rainFolder then
+		pcall(function()
+			VISUAL.rainFolder:Destroy()
+		end)
+		VISUAL.rainFolder = nil
+		VISUAL.rainPool = nil
+		VISUAL.rainAlive = 0
+		VISUAL.rainFilled = false
+	end
 	for _, key in ipairs({ "rain", "snow" }) do
 		if VISUAL[key] then
 			pcall(function()
