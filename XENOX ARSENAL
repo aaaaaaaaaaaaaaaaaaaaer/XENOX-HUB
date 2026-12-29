@@ -2385,10 +2385,10 @@ end
 -- tween. Globals on purpose (main chunk is at the Luau local limit).
 -- Up/down wave for the gun orbit (studs above and below RAGE_ORBIT_HEIGHT).
 RAGE_ORBIT_VERTICAL = 10
-RAGE_ORBIT_GLIDE = 30
+RAGE_ORBIT_GLIDE = 999999
 -- Hard cap on the move per frame, so even a far target gives a fast glide
 -- and never a one-frame jump. 3 studs per frame is about 180 studs/second.
-RAGE_ORBIT_MAX_STEP = 3
+RAGE_ORBIT_MAX_STEP = 50000000
 rageOrbitCurrent = nil
 
 function applyRageOrbitMove(root, rotation, dt)
@@ -2399,8 +2399,8 @@ function applyRageOrbitMove(root, rotation, dt)
 	local glide = RAGE_ORBIT_GLIDE
 	local maxStep = RAGE_ORBIT_MAX_STEP
 	if isHoldingMelee() then
-		glide = 80
-		maxStep = 8
+		glide = 100
+		maxStep = 50
 	end
 	local alpha = math.clamp(1 - math.exp(-(dt or 0) * glide), 0, 1)
 	local delta = (goal - rageOrbitCurrent) * alpha
